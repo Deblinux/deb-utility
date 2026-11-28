@@ -4,7 +4,7 @@ Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra latera
 
 **Novità della versione corrente:** [DebUtility 0.3.0 — note di rilascio](docs/DebUtility_0.3.0_Note_rilascio.md)
 
-**Manuale PDF per principianti (edizione 0.3.0):** [Guida completa a DebUtility v0.3.0](docs/DebUtility_0.3.0_Guida_completa.pdf)
+**Manuale PDF per principianti (edizione 0.3.0):** [Guida completa a DebUtility v0.3.0](docs/DebUtility 0.3.0 — Guida completa per principianti.pdf)
 
 **Novità in 11 lingue:** [Rimozione repository, punti di ripristino e blocco del menu laterale](docs/NUOVE_FUNZIONALITA_multilingua.md)
 
