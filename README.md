@@ -6,7 +6,7 @@ Multilingua (12 lingue complete): Italiano, English, Español, Français, Deutsc
 
 **Novità della versione corrente:** [DebUtility 0.3.0 – note di rilascio](docs/DebUtility%200.3.0%20Note%20rilascio.md)
 
-**Manuale PDF per principianti (edizione 0.3.0):** [Guida completa a DebUtility v0.3.0](docs/DebUtility%200.3.0%20%E2%80%93%20Guida%20completa%20per%20principianti.pdf)
+**Manuale PDF per principianti (edizione 0.3.0):** [Guida completa a DebUtility v0.3.0](docs/DebUtility%200.3.0%20%E2%80%94%20Guida%20completa%20per%20principianti.pdf)
 
 **Novità multilingua:** [Rimozione repository, punti di ripristino e blocco del menu laterale](docs/NUOVE%20FUNZIONALITA%20multilingua.md)
 
