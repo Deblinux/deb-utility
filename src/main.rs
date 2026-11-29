@@ -1,5 +1,4 @@
 #![allow(dead_code)]
-#![allow(unused_variables)]
 #![allow(deprecated)]
 mod cleaner;
 mod health;
@@ -267,6 +266,8 @@ pub enum Msg {
     OrphanConfigs(Vec<(std::path::PathBuf, bool)>),
     ConfigBackups(Vec<(std::path::PathBuf, bool)>),
     DisabledSnaps(Vec<(String, bool)>),
+    /// Elenco Snap letto in background: mai una scansione a ogni frame della UI.
+    InstalledSnaps(Result<Vec<snap::SnapApp>, String>),
     TelemetryItems(Vec<telemetry::TelemetryItem>),
     Duplicates(Vec<pages_duplicates::DuplicateGroup>),
     Services(Vec<pages_services::SystemdService>),
@@ -626,7 +627,8 @@ pub struct App {
     log_root: bool,
     log_filter: String,
     journal_max_mb: u32,
-    grub_preview: String,
+    /// Anteprima visiva del menu GRUB: aperta/chiusa dal pulsante «Anteprima».
+    grub_preview: bool,
     disk_sel: String,
     path_in: String,
     stress_secs: u32,
@@ -676,6 +678,8 @@ pub struct App {
     orphan_configs: Vec<(std::path::PathBuf, bool)>,
     config_backups: Vec<(std::path::PathBuf, bool)>,
     disabled_snaps: Vec<(String, bool)>,
+    /// `None` = non ancora caricato; `Some(Err(..))` = errore di lettura da mostrare.
+    installed_snaps: Option<Result<Vec<snap::SnapApp>, String>>,
     telemetry_items: Vec<telemetry::TelemetryItem>,
     dup_dir: String,
     dup_min_kb: u64,
@@ -823,7 +827,7 @@ impl App {
             log_root: true,
             log_filter: String::new(),
             journal_max_mb: 500,
-            grub_preview: String::new(),
+            grub_preview: false,
             disk_sel: String::new(),
             path_in: "/".into(),
             stress_secs: 30,
@@ -872,6 +876,7 @@ impl App {
             orphan_configs: Vec::new(),
             config_backups: Vec::new(),
             disabled_snaps: Vec::new(),
+            installed_snaps: None,
             dup_dir: home.clone(),
             dup_min_kb: 100,
             dup_skip_hidden: true,
@@ -977,6 +982,7 @@ impl App {
             ch.send(Msg::Checks(health::run_checks()));
             prog.status(t("Test della connessione di rete..."));
             ch.send(Msg::Net(pages_sys::net_test()));
+            ch.send(Msg::InstalledSnaps(snap::get_installed_snaps().map_err(|e| e.to_string())));
             prog.finish(t("Controlli iniziali completati"));
         });
         app.load_icewm_menu();
@@ -1084,7 +1090,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(label_text);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(t("Blocca dominio")).clicked() {
+                        if ui.add_enabled(self.action_enabled(), egui::Button::new(t("Blocca dominio"))).clicked() {
                             let dom = domain.to_string();
                             self.spawn(ctx, move |ch| {
                                 ch.send(Msg::Log(format!("▶ Blocco il dominio {}...", dom)));
@@ -1839,6 +1845,7 @@ impl App {
                 Msg::OrphanConfigs(list) => self.orphan_configs = list, 
                 Msg::ConfigBackups(list) => self.config_backups = list,
                 Msg::DisabledSnaps(list) => self.disabled_snaps = list,
+                Msg::InstalledSnaps(result) => self.installed_snaps = Some(result),
                 Msg::Duplicates(list) => self.dup_groups = list,
                 Msg::Services(list) => {
                     self.svc_selected.retain(|n| list.iter().any(|s| s.name == *n));
@@ -2384,8 +2391,15 @@ impl App {
                         Ok(_) => ch.send(Msg::Log("✔ Aggiornamento Snap completato.".into())),
                         Err(e) => ch.send(Msg::Log(format!("✘ Errore aggiornamento Snap: {e}"))),
                     }
+                    // Rilettura nel job: la UI non scandisce mai a ogni frame.
+                    ch.send(Msg::InstalledSnaps(snap::get_installed_snaps().map_err(|e| e.to_string())));
                 });
                 self.spawn(ctx, job);
+            }
+            if ui.add_enabled(self.action_enabled(), egui::Button::new(t("🔄 Ricarica elenco"))).clicked() {
+                self.spawn(ctx, |ch| {
+                    ch.send(Msg::InstalledSnaps(snap::get_installed_snaps().map_err(|e| e.to_string())));
+                });
             }
             if self.busy {
                 ui.spinner();
@@ -2395,8 +2409,13 @@ impl App {
         ui.add_space(5.0);
 
         ui::card(ui, |ui| {
-            match snap::get_installed_snaps() {
-                Ok(apps) => {
+            // Clona lo stato: avviare il job di rimozione richiede `&mut self`.
+            let snaps = self.installed_snaps.clone();
+            match snaps {
+                None => {
+                    ui.label(t("Caricamento dell'elenco Snap..."));
+                }
+                Some(Ok(apps)) => {
                     if apps.is_empty() {
                         ui.label(t("Nessun pacchetto Snap installato."));
                     } else {
@@ -2428,6 +2447,7 @@ impl App {
                                                 Ok(_) => ch.send(Msg::Log(format!("✔ Snap '{}' rimosso con successo.", app_name))),
                                                 Err(e) => ch.send(Msg::Log(format!("✘ Errore rimozione snap: {e}"))),
                                             }
+                                            ch.send(Msg::InstalledSnaps(snap::get_installed_snaps().map_err(|e| e.to_string())));
                                         });
                                         self.spawn(ctx, job);
                                     }
@@ -2437,8 +2457,8 @@ impl App {
                         }
                     }
                 }
-                Err(e) => {
-                    ui.colored_label(ui::semantic_text(ui::BAD), t(e));
+                Some(Err(e)) => {
+                    ui.colored_label(ui::semantic_text(ui::BAD), e);
                     ui.label(t("Assicurati che snapd sia installato e attivo sul sistema."));
                 }
             }

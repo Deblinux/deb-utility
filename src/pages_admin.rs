@@ -264,36 +264,409 @@ pub fn detect_drivers() -> (Vec<(String, String)>, Vec<DriverProp>) {
     (hw, props)
 }
 
-fn grub_preview_text(new_line: &str) -> String {
-    let old = read_grub_line();
-    let new = new_line.trim();
-    let oldv: Vec<&str> = old.split_whitespace().collect();
-    let newv: Vec<&str> = new.split_whitespace().collect();
-    let added: Vec<&str> = newv.iter().copied().filter(|x| !oldv.contains(x)).collect();
-    let removed: Vec<&str> = oldv.iter().copied().filter(|x| !newv.contains(x)).collect();
-    let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
-    let mut after: Vec<&str> = cmdline.split_whitespace().filter(|x| !removed.contains(x)).collect();
-    for a in &added {
-        if !after.contains(a) {
-            after.push(*a);
+/// Una riga del menu GRUB ricostruito. `boot_index` è `None` per le intestazioni
+/// di sottomenu, che non sono voci avviabili.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GrubMenuEntry {
+    label: String,
+    id: Option<String>,
+    indent: usize,
+    boot_index: Option<usize>,
+}
+
+#[derive(Debug)]
+struct GrubPreviewData {
+    entries: Vec<GrubMenuEntry>,
+    default_index: usize,
+    from_cfg: bool,
+    old_line: String,
+    new_line: String,
+    added: Vec<String>,
+    removed: Vec<String>,
+    current_cmdline: String,
+    after_cmdline: String,
+}
+
+/// Estrae la prima etichetta tra virgolette dopo `menuentry` / `submenu`.
+fn quoted_grub_label(rest: &str) -> Option<String> {
+    let rest = rest.trim_start();
+    let mut chars = rest.chars();
+    let quote = chars.next()?;
+    if quote != '\'' && quote != '"' {
+        return None;
+    }
+    let body = &rest[quote.len_utf8()..];
+    let end = body.find(quote)?;
+    let mut label = String::new();
+    let mut escaped = false;
+    for c in body[..end].chars() {
+        if escaped {
+            label.push(c);
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else {
+            label.push(c);
         }
     }
-    let list = |v: &Vec<&str>| if v.is_empty() { "-".to_string() } else { v.join(" ") };
-    format!(
-        "{}:\n  GRUB_CMDLINE_LINUX_DEFAULT=\"{}\"\n\n{}:\n  GRUB_CMDLINE_LINUX_DEFAULT=\"{}\"\n\n{}: {}\n{}: {}\n\n{}:\n  {}\n\n{}:\n  {}\n",
-        t("Prima"),
-        old,
-        t("Dopo"),
-        new,
-        t("Parametri aggiunti"),
-        list(&added),
-        t("Parametri rimossi"),
-        list(&removed),
-        t("Riga di comando del kernel attuale"),
-        cmdline.trim(),
-        t("Riga di comando dopo il riavvio"),
-        after.join(" ")
-    )
+    if label.trim().is_empty() {
+        None
+    } else {
+        Some(label)
+    }
+}
+
+/// Estrae l'id stabile usato da `saved_entry` in `/boot/grub/grubenv`.
+fn quoted_grub_id(rest: &str) -> Option<String> {
+    let marker = "$menuentry_id_option";
+    let at = rest.find(marker)?;
+    quoted_grub_label(&rest[at + marker.len()..])
+}
+
+/// Legge le voci da un `grub.cfg`, conservando l'indentazione dei sottomenu.
+fn parse_grub_menu(text: &str) -> Vec<GrubMenuEntry> {
+    let mut entries = Vec::new();
+    let mut boot_index = 0usize;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line
+            .chars()
+            .take_while(|c| c.is_whitespace())
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum::<usize>()
+            / 4;
+        if let Some(rest) = trimmed.strip_prefix("menuentry ") {
+            if let Some(label) = quoted_grub_label(rest) {
+                entries.push(GrubMenuEntry {
+                    label,
+                    id: quoted_grub_id(rest),
+                    indent,
+                    boot_index: Some(boot_index),
+                });
+                boot_index += 1;
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("submenu ") {
+            if let Some(label) = quoted_grub_label(rest) {
+                entries.push(GrubMenuEntry {
+                    label,
+                    id: quoted_grub_id(rest),
+                    indent,
+                    boot_index: None,
+                });
+            }
+        }
+    }
+    entries
+}
+
+/// Voci Debian standard quando `/boot/grub/grub.cfg` non è leggibile.
+fn fallback_grub_entries() -> Vec<GrubMenuEntry> {
+    let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let kernel = match release.trim() {
+        "" => "Linux".to_string(),
+        v => v.to_string(),
+    };
+    vec![
+        GrubMenuEntry { label: "Debian GNU/Linux".to_string(), id: None, indent: 0, boot_index: Some(0) },
+        GrubMenuEntry { label: "Advanced options for Debian GNU/Linux".to_string(), id: None, indent: 0, boot_index: None },
+        GrubMenuEntry { label: format!("Debian GNU/Linux, with Linux {kernel}"), id: None, indent: 1, boot_index: Some(1) },
+        GrubMenuEntry { label: format!("Debian GNU/Linux, with Linux {kernel} (recovery mode)"), id: None, indent: 1, boot_index: Some(2) },
+        GrubMenuEntry { label: "System setup".to_string(), id: None, indent: 0, boot_index: Some(3) },
+    ]
+}
+
+fn grub_menu_entries() -> (Vec<GrubMenuEntry>, bool) {
+    match fs::read_to_string("/boot/grub/grub.cfg") {
+        Ok(text) => {
+            let entries = parse_grub_menu(&text);
+            if entries.is_empty() {
+                (fallback_grub_entries(), false)
+            } else {
+                (entries, true)
+            }
+        }
+        Err(_) => (fallback_grub_entries(), false),
+    }
+}
+
+/// Indice della voce selezionata, in base a `GRUB_DEFAULT` (anche `N>M` e `saved`).
+fn grub_default_index(entries: &[GrubMenuEntry], cfg: &str, env: &str) -> usize {
+    let default = config_parsers::grub_value(cfg, "GRUB_DEFAULT");
+    let default = default.trim();
+    if default.is_empty() {
+        return 0;
+    }
+    // `1>2` seleziona la seconda voce interna del secondo gruppo di primo livello.
+    if let Some((outer, inner)) = default.split_once('>') {
+        if let (Ok(outer), Ok(inner)) = (outer.parse::<usize>(), inner.parse::<usize>()) {
+            let start = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.indent == 0)
+                .nth(outer)
+                .map(|(i, _)| i);
+            if let Some(start) = start {
+                let end = entries
+                    .iter()
+                    .enumerate()
+                    .skip(start + 1)
+                    .find(|(_, e)| e.indent == 0)
+                    .map(|(i, _)| i)
+                    .unwrap_or(entries.len());
+                let found = entries[start + 1..end]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.boot_index.is_some())
+                    .nth(inner)
+                    .map(|(i, _)| start + 1 + i);
+                return found.unwrap_or(start);
+            }
+            return 0;
+        }
+    }
+    if let Ok(n) = default.parse::<usize>() {
+        // GRUB conta anche le intestazioni di sottomenu tra le voci di primo livello.
+        return entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.indent == 0)
+            .nth(n)
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+    }
+    if default == "saved" {
+        let saved = config_parsers::grub_value(env, "saved_entry");
+        return entries
+            .iter()
+            .position(|e| e.id.as_deref() == Some(saved.as_str()) || e.label == saved)
+            .unwrap_or(0);
+    }
+    entries
+        .iter()
+        .position(|e| e.id.as_deref() == Some(default) || e.label == default)
+        .unwrap_or(0)
+}
+
+fn grub_suggestions(hw: &str) -> Vec<(&'static str, &'static str)> {
+    let hw = hw.to_lowercase();
+    let mut sugg: Vec<(&'static str, &'static str)> = vec![
+        ("quiet", "Avvio silenzioso"),
+        ("splash", "Schermata grafica di avvio"),
+        ("nomodeset", "Utile solo se hai problemi con la grafica"),
+        ("zswap.enabled=1", "Swap compresso in RAM"),
+    ];
+    if hw.contains("nvidia") {
+        sugg.push(("nvidia-drm.modeset=1", "Consigliato con driver NVIDIA proprietario"));
+    }
+    sugg
+}
+
+/// Tutti i dati dell'anteprima, ricalcolati dalla riga correntemente modificata.
+fn grub_preview_data(new_line: &str) -> GrubPreviewData {
+    let old_line = read_grub_line();
+    let new_line = new_line.trim().to_string();
+    let (entries, from_cfg) = grub_menu_entries();
+    let cfg = fs::read_to_string("/etc/default/grub").unwrap_or_default();
+    let env = fs::read_to_string("/boot/grub/grubenv").unwrap_or_default();
+    let default_index = grub_default_index(&entries, &cfg, &env);
+
+    let old_tokens: Vec<&str> = old_line.split_whitespace().collect();
+    let new_tokens: Vec<&str> = new_line.split_whitespace().collect();
+    let added: Vec<String> =
+        new_tokens.iter().filter(|x| !old_tokens.contains(x)).map(|x| x.to_string()).collect();
+    let removed: Vec<String> =
+        old_tokens.iter().filter(|x| !new_tokens.contains(x)).map(|x| x.to_string()).collect();
+
+    let current = fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let mut after: Vec<&str> =
+        current.split_whitespace().filter(|x| !removed.iter().any(|r| r == x)).collect();
+    for a in &added {
+        if !after.iter().any(|x| x == a) {
+            after.push(a.as_str());
+        }
+    }
+    let after_cmdline = after.join(" ");
+
+    GrubPreviewData {
+        entries,
+        default_index,
+        from_cfg,
+        old_line,
+        new_line,
+        added,
+        removed,
+        current_cmdline: current.trim().to_string(),
+        after_cmdline,
+    }
+}
+
+/// Menu GRUB simulato e confronto dei parametri: solo lettura, nessuna scrittura.
+fn draw_grub_preview(ui: &mut egui::Ui, data: &GrubPreviewData) {
+    const MENU_BG: egui::Color32 = egui::Color32::from_rgb(9, 13, 18);
+    const MENU_TEXT: egui::Color32 = egui::Color32::from_rgb(220, 230, 240);
+    const MENU_DIM: egui::Color32 = egui::Color32::from_rgb(120, 150, 180);
+
+    ui::section_text(ui, "👁", t("Anteprima delle modifiche (non è stato cambiato nulla)"), "");
+    ui.label(
+        egui::RichText::new(t("Anteprima in sola lettura: nessuna modifica su disco."))
+            .size(12.0)
+            .color(ui::text_dim()),
+    );
+    ui.add_space(4.0);
+    ui::section_text(ui, "🖥", t("Anteprima visiva del menu GRUB"), "");
+
+    egui::Frame::default()
+        .fill(MENU_BG)
+        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(72, 112, 160)))
+        .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+        .rounding(6.0)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("GNU GRUB  version 2.12")
+                        .monospace()
+                        .strong()
+                        .size(14.0)
+                        .color(egui::Color32::from_rgb(180, 210, 240)),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{} 5s", t("Avvio automatico...")))
+                            .monospace()
+                            .size(12.0)
+                            .color(egui::Color32::from_rgb(130, 220, 140)),
+                    );
+                });
+            });
+            ui.add(egui::Separator::default().spacing(6.0));
+            for entry in &data.entries {
+                let selected = entry.boot_index == Some(data.default_index);
+                let text = format!(
+                    "{}{}{}",
+                    "  ".repeat(entry.indent),
+                    if selected { "▶ " } else { "  " },
+                    entry.label
+                );
+                let rich = egui::RichText::new(text)
+                    .monospace()
+                    .size(13.0)
+                    .color(if entry.boot_index.is_some() { MENU_TEXT } else { MENU_DIM });
+                if selected {
+                    egui::Frame::default()
+                        .fill(egui::Color32::from_rgb(30, 70, 130))
+                        .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                        .rounding(2.0)
+                        .show(ui, |ui| {
+                            ui.label(rich);
+                        });
+                } else {
+                    ui.label(rich);
+                }
+            }
+            ui.add(egui::Separator::default().spacing(6.0));
+            ui.label(
+                egui::RichText::new(t("↑/↓ per selezionare · Invio per avviare"))
+                    .monospace()
+                    .size(11.0)
+                    .color(MENU_DIM),
+            );
+        });
+
+    ui.add_space(4.0);
+    ui.label(
+        egui::RichText::new(if data.from_cfg {
+            t("Voci lette da /boot/grub/grub.cfg")
+        } else {
+            t("Voci standard Debian (grub.cfg non leggibile)")
+        })
+        .size(11.5)
+        .color(ui::text_dim()),
+    );
+
+    ui.add_space(6.0);
+    ui::section_text(ui, "⇄", t("Confronto parametri"), "");
+    ui.columns(2, |cols| {
+        cols[0].label(egui::RichText::new(t("Prima")).strong());
+        cols[0].label(
+            egui::RichText::new(format!("GRUB_CMDLINE_LINUX_DEFAULT=\"{}\"", data.old_line))
+                .monospace()
+                .size(11.5),
+        );
+        cols[1].label(egui::RichText::new(t("Dopo")).strong());
+        cols[1].label(
+            egui::RichText::new(format!("GRUB_CMDLINE_LINUX_DEFAULT=\"{}\"", data.new_line))
+                .monospace()
+                .size(11.5),
+        );
+    });
+    let list = |v: &[String]| if v.is_empty() { "-".to_string() } else { v.join(" ") };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new(format!("{}: ", t("Parametri aggiunti")))
+                .color(ui::semantic_text(ui::GOOD)),
+        );
+        ui.label(
+            egui::RichText::new(list(&data.added))
+                .monospace()
+                .color(ui::semantic_text(ui::GOOD)),
+        );
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new(format!("{}: ", t("Parametri rimossi")))
+                .color(ui::semantic_text(ui::BAD)),
+        );
+        ui.label(
+            egui::RichText::new(list(&data.removed))
+                .monospace()
+                .color(ui::semantic_text(ui::BAD)),
+        );
+    });
+
+    ui.add_space(6.0);
+    ui.label(
+        egui::RichText::new(format!(
+            "{}: {}",
+            t("Riga di comando del kernel attuale"),
+            data.current_cmdline
+        ))
+        .size(11.5)
+        .color(ui::text_dim()),
+    );
+    ui::section_text(ui, "⌨", t("Riga di comando dopo il riavvio"), "");
+    egui::Frame::default()
+        .fill(MENU_BG)
+        .inner_margin(egui::Margin::same(8.0))
+        .rounding(6.0)
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(&data.after_cmdline).monospace());
+        });
+
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(t("Suggerimenti in base all'hardware:")).size(12.0));
+        // Include anche i token non proposti da questo hardware, se sono già
+        // presenti nella riga: così il confronto riflette sempre la configurazione.
+        const KNOWN: [&str; 5] =
+            ["quiet", "splash", "nomodeset", "zswap.enabled=1", "nvidia-drm.modeset=1"];
+        let active: Vec<String> = KNOWN
+            .iter()
+            .filter(|tok| data.new_line.split_whitespace().any(|x| x == **tok))
+            .map(|tok| format!("+ {tok}"))
+            .collect();
+        if active.is_empty() {
+            ui.label(egui::RichText::new("-").size(12.0).color(ui::text_dim()));
+        } else {
+            for chip in active {
+                ui.label(
+                    egui::RichText::new(chip).monospace().size(12.0).color(ui::semantic_text(ui::GOOD)),
+                );
+            }
+        }
+    });
 }
 
 /// Traduce i dettagli dei controlli, comprese le frasi con parti variabili.
@@ -524,6 +897,9 @@ impl App {
             unique.dedup();
 
             let mut script = String::from("set -eu\n");
+            // `pipefail` non è supportato da `sh`/dash: il tentativo viene
+            // ignorato senza interrompere lo script sugli shell che non ce l'hanno.
+            script.push_str("set -o pipefail 2>/dev/null || true\n");
             script.push_str("STAMP=$(date +%Y%m%d-%H%M%S)\n");
             script.push_str("BACKUP=/etc/apt/debutility-backups/$STAMP\n");
             script.push_str("mkdir -p \"$BACKUP\"\nchmod 700 \"$BACKUP\"\necho \"Backup: $BACKUP\"\n");
@@ -535,7 +911,7 @@ impl App {
                 script.push_str(&format!("[ -f \"${fv}\" ] || {{ echo \"ERROR missing: ${fv}\" >&2; exit 1; }}\n"));
                 script.push_str(&format!("[ ! -L \"${fv}\" ] || {{ echo \"ERROR symlink: ${fv}\" >&2; exit 1; }}\n"));
                 script.push_str(&format!("{bv}={}\n", util::shq(&backup_name)));
-                script.push_str(&format!("cp -p -- \"${fv}\" \"$BACKUP/${bv}\" || exit 1\n"));
+                script.push_str(&format!("cp -p -- \"${fv}\" \"$BACKUP/${bv}\" || exit 1\n[ -f \"$BACKUP/${bv}\" ] || {{ echo \"ERROR backup mancante: $BACKUP/${bv}\" >&2; exit 1; }}\n"));
             }
 
             for (i, (p, mut nums)) in lines.into_iter().enumerate() {
@@ -549,14 +925,14 @@ impl App {
                 if disable {
                     let cond = nums.iter().map(|n| format!("NR=={n}")).collect::<Vec<_>>().join(" || ");
                     script.push_str(&format!(
-                        "awk '{} {{ if ($0 ~ /^[[:space:]]*#/) print; else print \"# \" $0; next }} {{ print }}' \"${fv}\" > \"${tv}\" || exit 1\n",
+                        "if ! awk '{} {{ if ($0 ~ /^[[:space:]]*#/) print; else print \"# \" $0; next }} {{ print }}' \"${fv}\" > \"${tv}\"; then echo \"ERROR modifica: ${fv}\" >&2; rm -f \"${tv}\"; exit 1; fi\n",
                         cond
                     ));
                 } else {
                     let cond = nums.iter().map(|n| format!("NR!={n}")).collect::<Vec<_>>().join(" && ");
-                    script.push_str(&format!("awk '{} {{ print }}' \"${fv}\" > \"${tv}\" || exit 1\n", cond));
+                    script.push_str(&format!("if ! awk '{} {{ print }}' \"${fv}\" > \"${tv}\"; then echo \"ERROR modifica: ${fv}\" >&2; rm -f \"${tv}\"; exit 1; fi\n", cond));
                 }
-                script.push_str(&format!("cat \"${tv}\" > \"${fv}\" || {{ rm -f \"${tv}\"; exit 1; }}\n"));
+                script.push_str(&format!("if ! cat \"${tv}\" > \"${fv}\"; then echo \"ERROR scrittura: ${fv}\" >&2; rm -f \"${tv}\"; exit 1; fi\n"));
                 script.push_str(&format!("rm -f \"${tv}\"\n"));
             }
 
@@ -810,19 +1186,11 @@ ui.add_space(3.0);
         );
         ui.label(t("Parametri di avvio (GRUB_CMDLINE_LINUX_DEFAULT):"));
         ui.add(egui::TextEdit::singleline(&mut self.grub_line).desired_width(ui::fit_width(ui, 520.0, 180.0)));
-        let hw = format!("{} {}", self.info.gpu.join(" "), self.info.cpu.vendor).to_lowercase();
-        let mut sugg: Vec<(&'static str, &'static str)> = vec![
-            ("quiet", "Avvio silenzioso"),
-            ("splash", "Schermata grafica di avvio"),
-            ("nomodeset", "Utile solo se hai problemi con la grafica"),
-            ("zswap.enabled=1", "Swap compresso in RAM"),
-        ];
-        if hw.contains("nvidia") {
-            sugg.push(("nvidia-drm.modeset=1", "Consigliato con driver NVIDIA proprietario"));
-        }
+        let hw = format!("{} {}", self.info.gpu.join(" "), self.info.cpu.vendor);
+        let sugg = grub_suggestions(&hw);
         ui.label(t("Suggerimenti in base all'hardware:"));
         ui.horizontal_wrapped(|ui| {
-            for (tok, desc) in sugg {
+            for &(tok, desc) in &sugg {
                 if ui.small_button(format!("+ {tok}")).on_hover_text(t(desc)).clicked()
                     && !self.grub_line.split_whitespace().any(|t| t == tok)
                 {
@@ -833,9 +1201,34 @@ ui.add_space(3.0);
                 }
             }
         });
-        let valid = self.grub_line.chars().all(|c| c.is_ascii_alphanumeric() || " _=.,:-".contains(c));
+        let invalid: String = self
+            .grub_line
+            .chars()
+            .filter(|c| !c.is_ascii_alphanumeric() && !" _=.,:-".contains(*c))
+            .map(|c| c.escape_default().to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let valid = invalid.is_empty();
         if !valid {
-            ui.colored_label(ui::semantic_text(ui::BAD), t("Caratteri non ammessi nei parametri."));
+            ui::card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("⚠")
+                            .size(18.0)
+                            .strong()
+                            .color(ui::semantic_text(ui::BAD)),
+                    );
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new(t("Caratteri non ammessi nei parametri."))
+                                .strong()
+                                .color(ui::semantic_text(ui::BAD)),
+                        );
+                        ui.label(tf("Caratteri trovati: {}", &[&invalid]));
+                        ui.label(t("Correggi il testo per abilitare il salvataggio."));
+                    });
+                });
+            });
         }
 
         let clean_grub = self.grub_line.trim();
@@ -857,7 +1250,7 @@ ui.add_space(3.0);
                 );
             });
             if ui.button(t("Anteprima")).clicked() {
-                self.grub_preview = grub_preview_text(&self.grub_line);
+                self.grub_preview = !self.grub_preview;
             }
             self.run_btn(ui, ctx, t("Aggiorna GRUB"), "grub", "update-grub", true, None);
             let restore_script = "if [ -f /etc/default/grub.debutility.bak ]; then cp /etc/default/grub.debutility.bak /etc/default/grub && update-grub; elif [ -f /etc/default/grub.debclean.bak ]; then cp /etc/default/grub.debclean.bak /etc/default/grub && update-grub; else echo 'Nessun backup grub.debutility.bak o grub.debclean.bak trovato'; exit 1; fi";
@@ -871,9 +1264,11 @@ ui.add_space(3.0);
                 Some(t("Ripristinare /etc/default/grub dal backup debutility.bak e aggiornare GRUB?")),
             );
         });
-        if !self.grub_preview.is_empty() {
-            ui::section_text(ui, "👁", t("Anteprima delle modifiche (non è stato cambiato nulla)"), "");
-            ui::output_box(ui, &self.grub_preview, 280.0);
+        if self.grub_preview {
+            // Ricalcolata a ogni frame: parametri e suggerimenti restano sincronizzati
+            // con quello che l'utente sta digitando o aggiungendo.
+            let preview = grub_preview_data(&self.grub_line);
+            draw_grub_preview(ui, &preview);
         }
         self.show_out(ui, "grub", 200.0);
     }
@@ -1310,5 +1705,64 @@ pub(crate) fn ui_startup(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
             }
         });
         ui.label(egui::RichText::new(t("Le modifiche diventano attive dopo logout o riavvio.")).color(crate::ui::text_dim()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grub_menu_parser_keeps_submenu_and_boot_indexes() {
+        let cfg = "# menuentry 'Commento' {\n\
+                   menuentry 'Debian GNU/Linux' --class debian $menuentry_id_option 'gnulinux-simple-test' {\n\
+                   \tlinux /vmlinuz\n\
+                   }\n\
+                   submenu 'Advanced options for Debian GNU/Linux' {\n\
+                   \tmenuentry \"Debian GNU/Linux, with Linux 6.1.0-18-amd64\" {\n\
+                   \t}\n\
+                   \tmenuentry 'Debian GNU/Linux, with Linux 6.1.0-18-amd64 (recovery mode)' {\n\
+                   \t}\n\
+                   }\n\
+                   menuentry 'System setup' {\n\
+                   }\n";
+        let entries = parse_grub_menu(cfg);
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[0].label, "Debian GNU/Linux");
+        assert_eq!(entries[0].id.as_deref(), Some("gnulinux-simple-test"));
+        assert_eq!(entries[0].boot_index, Some(0));
+        assert_eq!(entries[1].label, "Advanced options for Debian GNU/Linux");
+        assert_eq!(entries[1].boot_index, None);
+        assert_eq!(entries[2].label, "Debian GNU/Linux, with Linux 6.1.0-18-amd64");
+        assert_eq!(entries[2].boot_index, Some(1));
+        assert_eq!(entries[3].boot_index, Some(2));
+        assert_eq!(entries[4].label, "System setup");
+        assert_eq!(entries[4].boot_index, Some(3));
+        // `saved_entry` di solito contiene l'id, non l'etichetta leggibile.
+        assert_eq!(
+            grub_default_index(&entries, "GRUB_DEFAULT=saved\n", "saved_entry=gnulinux-simple-test\n"),
+            0
+        );
+    }
+
+    #[test]
+    fn grub_default_handles_top_level_submenu_and_nested_selection() {
+        let entries = fallback_grub_entries();
+        assert_eq!(grub_default_index(&entries, "GRUB_DEFAULT=0\n", ""), 0);
+        // 1 è «Advanced options», cioè l'intestazione di sottomenu.
+        assert_eq!(grub_default_index(&entries, "GRUB_DEFAULT=1\n", ""), 1);
+        // 1>1 seleziona la voce di recupero dentro «Advanced options».
+        assert_eq!(grub_default_index(&entries, "GRUB_DEFAULT=1>1\n", ""), 3);
+        let saved = format!("saved_entry={}\n", entries[2].label);
+        assert_eq!(grub_default_index(&entries, "GRUB_DEFAULT=saved\n", &saved), 2);
+    }
+
+    #[test]
+    fn hardware_suggestions_follow_detected_gpu() {
+        let nvidia = grub_suggestions("NVIDIA Corporation GA104");
+        assert!(nvidia.iter().any(|(tok, _)| *tok == "nvidia-drm.modeset=1"));
+        let intel = grub_suggestions("Intel Corporation UHD Graphics");
+        assert!(!intel.iter().any(|(tok, _)| *tok == "nvidia-drm.modeset=1"));
+        assert!(intel.iter().any(|(tok, _)| *tok == "zswap.enabled=1"));
     }
 }

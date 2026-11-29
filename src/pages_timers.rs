@@ -419,13 +419,17 @@ impl App {
                     } else {
                         match schedule.save() {
                             Ok(()) => {
-                                self.timer_msg = Some((t("Impostazioni salvate").to_string(), false));
-                                if active {
-                                    self.timer_msg = Some((
-                                        t("Le modifiche salvate richiedono «Aggiorna pianificazione» per avere effetto.").to_string(),
-                                        false,
-                                    ));
-                                }
+                                let saved = t("Impostazioni salvate");
+                                let msg = if active {
+                                    format!(
+                                        "{} — {}",
+                                        saved,
+                                        t("Le modifiche salvate richiedono «Aggiorna pianificazione» per avere effetto.")
+                                    )
+                                } else {
+                                    saved.to_string()
+                                };
+                                self.timer_msg = Some((msg, false));
                             }
                             Err(e) => {
                                 let msg = tf("Errore nella configurazione del timer: {}", &[&e]);

@@ -45,6 +45,7 @@ pub struct DeepDiskAnalysis {
 pub fn scan_directory_with<F: FnMut(usize, &str)>(path: &str, mut on_progress: F) -> Vec<DiskItem> {
     let mut items = Vec::new();
     let p = Path::new(path);
+    on_progress(0, t("Scansione in corso..."));
     if let Ok(entries) = fs::read_dir(p) {
         for (idx, entry) in entries.flatten().enumerate() {
             let path_buf = entry.path();
@@ -104,7 +105,7 @@ pub fn scan_deep_analysis_with<F: FnMut(&str)>(
     recent_big_files.sort_by(|a, b| b.size.cmp(&a.size));
     recent_big_files.truncate(25);
 
-    on_progress("Cartelle di cache più pesanti");
+    on_progress(t("Cartelle di cache più pesanti"));
     let heavy_caches = scan_heavy_caches();
 
     DeepDiskAnalysis {
@@ -165,21 +166,22 @@ fn collect_recent_big_files<F: FnMut(&str)>(
             );
         } else if meta.is_file() && meta.len() >= min_bytes {
             if let Ok(modified) = meta.modified() {
-                if let Ok(age) = now.duration_since(modified) {
-                    if age <= max_age {
-                        let days_ago = age.as_secs() / 86_400;
-                        let name = p
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_string();
-                        out.push(RecentBigFile {
-                            name,
-                            path: p.to_string_lossy().to_string(),
-                            size: meta.len(),
-                            days_ago,
-                        });
-                    }
+                // Un orologio non sincronizzato può dare un mtime nel futuro:
+                // in quel caso l'età è zero e il file resta valido.
+                let age = now.duration_since(modified).unwrap_or_else(|_| Duration::ZERO);
+                if age <= max_age {
+                    let days_ago = age.as_secs() / 86_400;
+                    let name = p
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    out.push(RecentBigFile {
+                        name,
+                        path: p.to_string_lossy().to_string(),
+                        size: meta.len(),
+                        days_ago,
+                    });
                 }
             }
         }
@@ -201,7 +203,8 @@ pub fn scan_heavy_caches() -> Vec<HeavyCacheDir> {
 
     let mut found = Vec::new();
     for (label, p) in candidates {
-        if p.exists() && p.is_dir() {
+        // Non seguire link simbolici:evitare conteggi doppi o cicli.
+        if fs::symlink_metadata(&p).map(|m| m.is_dir()).unwrap_or(false) {
             let sz = dir_size(&p);
             if sz > 0 {
                 found.push(HeavyCacheDir {
@@ -243,7 +246,7 @@ pub fn build_space_comparison(target_path: &str, before_free: u64) -> Option<Spa
 }
 
 fn dir_size(path: &Path) -> u64 {
-    let mut total = 0;
+    let mut total: u64 = 0;
     if let Ok(entries) = fs::read_dir(path) {
         for entry in entries.flatten() {
             let p = entry.path();
@@ -254,9 +257,9 @@ fn dir_size(path: &Path) -> u64 {
                 continue;
             }
             if meta.is_dir() {
-                total += dir_size(&p);
+                total = total.saturating_add(dir_size(&p));
             } else {
-                total += meta.len();
+                total = total.saturating_add(meta.len());
             }
         }
     }

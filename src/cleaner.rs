@@ -247,19 +247,28 @@ pub fn clean_all_with_progress<F: FnMut(usize, usize, &str)>(
     mut on_progress: F,
 ) -> Vec<String> {
     let mut log = Vec::new();
-    let total = kinds.len().max(1);
     let privs: Vec<&str> = kinds.iter().filter_map(|k| priv_cmd(*k)).collect();
-    if !privs.is_empty() {
-        on_progress(0, total, t("Pulizia di sistema in corso..."));
+    let has_privs = !privs.is_empty();
+    // Ogni operazione conta un passo: il blocco privilegiato è un'unica
+    // operazione, le altre categorie sono contate una per una.
+    let total = (kinds.len() - privs.len() + usize::from(has_privs)).max(1);
+    let mut done = 0usize;
+    if has_privs {
+        on_progress(done, total, t("Pulizia di sistema in corso..."));
         // `&&`: un comando fallito non deve essere mascherato dall'ultimo della
         // catena (con `;` il risultato era sempre quello dell'ultimo comando).
         let (ok, out) = run_shell(&privs.join(" && "), true);
         let mark = if ok { "✔" } else { "✘" };
         log.push(format!("{mark} Pulizia di sistema: {}", tail(out.trim(), 3).replace('\n', " | ")));
-        on_progress(1, total, log.last().map(String::as_str).unwrap_or(t("Pulizia di sistema")));
+        done += 1;
+        on_progress(done, total, log.last().map(String::as_str).unwrap_or(t("Pulizia di sistema")));
     }
     let h = PathBuf::from(home());
-    for (idx, k) in kinds.iter().enumerate() {
+    for k in kinds.iter() {
+        // Le categorie privilegiate sono già state eseguite in blocco qui sopra.
+        if priv_cmd(*k).is_some() {
+            continue;
+        }
         match k {
             Kind::BrowserCache => {
                 let e: usize = BROWSER_CACHE.iter().map(|d| remove_contents(&h.join(d))).sum();
@@ -306,7 +315,8 @@ pub fn clean_all_with_progress<F: FnMut(usize, usize, &str)>(
             _ => {}
         }
         let label = log.last().map(String::as_str).unwrap_or(t("Pulizia in corso..."));
-        on_progress(idx + 1, total, label);
+        done += 1;
+        on_progress(done, total, label);
     }
     log
 }
@@ -492,21 +502,27 @@ pub fn remove_config_backups(files: &[PathBuf]) -> bool {
 }
 
 pub fn remove_disabled_snaps(snaps: &[String]) -> bool {
-    snaps.iter().all(|item| {
-        if let Some(idx) = item.find(" (rev ") {
+    let mut all_ok = true;
+    for item in snaps {
+        let ok = if let Some(idx) = item.find(" (rev ") {
             let name = &item[..idx];
             let rev_part = &item[idx + 6..];
             if let Some(end_idx) = rev_part.find(')') {
                 let rev = &rev_part[..end_idx];
-                return std::process::Command::new("pkexec")
+                std::process::Command::new("pkexec")
                     .args(["snap", "remove", name, "--revision", rev])
                     .status()
                     .map(|s| s.success())
-                    .unwrap_or(false);
+                    .unwrap_or(false)
+            } else {
+                false
             }
-        }
-        false
-    })
+        } else {
+            false
+        };
+        all_ok &= ok;
+    }
+    all_ok
 }
 
 pub fn remove_orphan_configs(dirs: &[PathBuf]) -> bool {

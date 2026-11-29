@@ -20,7 +20,7 @@ pub const TEXT_LIGHT: Color32 = Color32::from_rgb(15, 23, 42);       // #0f172a
 pub const TEXT_DIM_LIGHT: Color32 = Color32::from_rgb(71, 85, 105);  // #475569
 pub const BAR_BLUE: Color32 = Color32::from_rgb(37, 99, 235);
 
-/// Pulsante primario: verde acqua pieno, senza gradienti né maschere.
+/// Pulsante primario: verde acqua pieno.
 pub const PRIMARY_BG: Color32 = Color32::from_rgb(20, 184, 166);   // #14b8a6
 pub const PRIMARY_BG_HOVER: Color32 = Color32::from_rgb(13, 148, 136); // #0d9488
 /// Pulsante secondario globale, usato da tutti i widget standard.
@@ -140,8 +140,8 @@ pub fn page_risk(page: Page) -> RiskLevel {
 /// Livello della pagina correntemente visualizzata (usato da `title`).
 static CURRENT_RISK: AtomicU8 = AtomicU8::new(RiskLevel::Safe as u8);
 
-/// Tutte le schede ordinarie adottano il passo compatto della Dashboard.
-/// Dashboard ed Editor Menu mantengono invece il loro layout già sistemato.
+/// Le schede ordinarie adottano il passo compatto; Dashboard ed Editor Menu
+/// mantengono il proprio layout.
 static COMPACT_PAGES: AtomicBool = AtomicBool::new(true);
 
 pub fn compact_pages() -> bool {
@@ -412,7 +412,7 @@ pub fn pill(ui: &mut egui::Ui, text: &str, tint: Color32) {
 }
 
 /// Badge/riquadro icona universale: quadrato arrotondato 8px, sfondo al 15%
-/// del colore accento e glifo centrato. Nessuna maschera, clip-path o ritaglio.
+/// del colore accento e glifo centrato.
 pub fn icon_badge(p: &egui::Painter, rect: Rect, tint: Color32, glyph: &str, font_size: f32) {
     p.rect_filled(rect, 8.0, alpha(tint, 38)); // 38/255 ≈ 15%
     p.text(
@@ -522,8 +522,7 @@ pub fn apply_theme(ctx: &egui::Context, dark_mode: bool) {
     ctx.set_visuals(v);
 
     let mut style = (*ctx.style()).clone();
-    // Dimensioni moderatamente compatte ma sempre leggibili a occhio nudo:
-    // testo normale 16 px, note 13.5 px, titoli 26 px. Nessun character minuscolo.
+    // Dimensioni compatte ma leggibili: testo 16 px, note 13.5 px, titoli 26 px.
     style.text_styles = [
         (TextStyle::Heading, FontId::proportional(26.0)),
         (TextStyle::Body, FontId::proportional(16.0)),
@@ -532,7 +531,7 @@ pub fn apply_theme(ctx: &egui::Context, dark_mode: bool) {
         (TextStyle::Monospace, FontId::monospace(14.5)),
     ]
     .into();
-    // Spaziatura GT-STACER-like: compatta, ma senza comprimere i pulsanti.
+    // Spaziatura compatta, ma senza comprimere i pulsanti.
     style.spacing.item_spacing = vec2(8.0, 7.0);
     style.spacing.button_padding = vec2(12.0, 5.0);
     style.spacing.interact_size.y = 28.0;
@@ -704,7 +703,7 @@ pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     card_tinted(ui, ACCENT, add)
 }
 
-/// Variante di [`card`] mantenuta per compatibilità: lo stile è identico.
+/// Alias di [`card`] per i chiamanti che passano una tint: lo stile è identico.
 pub fn card_tinted<R>(ui: &mut egui::Ui, _tint: Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     if compact_pages() {
         return card_balanced(ui, add);
@@ -834,7 +833,6 @@ pub fn hint(ui: &mut egui::Ui, text: &'static str) {
 
 /// Pulsante principale globale: sfondo pieno #14b8a6 (hover #0d9488),
 /// testo bianco centrato, raggio 8px, padding uniforme 10px 18px.
-/// Nessun gradiente, mesh, ombra o maschera: elimina l'artefatto triangolare.
 pub fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
     let old_padding = ui.spacing().button_padding;
     let old_inactive = ui.visuals().widgets.inactive.weak_bg_fill;
@@ -1124,7 +1122,7 @@ fn page_color(p: Page) -> Color32 {
 pub fn page_icon(p: &egui::Painter, c: Pos2, size: f32, page: Page) {
     let tile = Rect::from_center_size(c, vec2(size, size));
     let tint = page_color(page);
-    // Badge quadrato arrotondato, sfondo al 15% dell'accento: nessun ritaglio.
+    // Badge quadrato arrotondato, sfondo al 15% dell'accento.
     p.rect_filled(tile, 8.0, alpha(tint, 38));
     let s = size * 0.28;
     let dark = p.ctx().style().visuals.dark_mode;
@@ -1183,8 +1181,6 @@ pub fn page_icon(p: &egui::Painter, c: Pos2, size: f32, page: Page) {
             p.rect_stroke(Rect::from_min_max(pt(0.08, 0.23), pt(1.0, 1.0)), 2.0, st);
         }
         Page::SecurityHardening => {
-            // Disegna qui l'icona personalizzata per il modulo di sicurezza (es. uno scudo o linee guida)
-            // Oppure lascia temporaneamente todo!() se vuoi implementare il disegno grafico in un secondo momento
             line(pt(0.0, -0.6), pt(0.6, 0.6), st);
             line(pt(0.0, -0.6), pt(-0.6, 0.6), st);
         }
@@ -1333,18 +1329,18 @@ pub fn page_icon(p: &egui::Painter, c: Pos2, size: f32, page: Page) {
             p.text(c, Align2::CENTER_CENTER, "⚙", FontId::proportional(size * 0.55), w);
         }
         Page::AppImages => {
-          p.circle_stroke(c, s, st);
-          p.text(c, Align2::CENTER_CENTER, "📦", FontId::proportional(size * 0.55), w);
+            p.circle_stroke(c, s, st);
+            p.text(c, Align2::CENTER_CENTER, "📦", FontId::proportional(size * 0.55), w);
         }
         Page::MenuEditor => {
             p.circle_stroke(c, s, st);
             p.text(c, Align2::CENTER_CENTER, "📋", FontId::proportional(size * 0.55), w);
         }
-        Page::HardwareHealth => { 
+        Page::HardwareHealth => {
             p.circle_stroke(c, s, st);
             p.text(c, Align2::CENTER_CENTER, "🔋", FontId::proportional(size * 0.55), w);
         }
-        Page::AppLifecycle => { 
+        Page::AppLifecycle => {
             p.circle_stroke(c, s, st);
             p.text(c, Align2::CENTER_CENTER, "✂", FontId::proportional(size * 0.55), w);
         }
@@ -1352,13 +1348,13 @@ pub fn page_icon(p: &egui::Painter, c: Pos2, size: f32, page: Page) {
             p.circle_stroke(c, s, st);
             p.text(c, Align2::CENTER_CENTER, "🎨", FontId::proportional(size * 0.55), w);
         }
-        Page::SystemEditor => { 
+        Page::SystemEditor => {
             p.circle_stroke(c, s, st);
             p.text(c, Align2::CENTER_CENTER, "🛠", FontId::proportional(size * 0.55), w);
         }
         Page::TelemetryGuard => {
-         p.circle_stroke(c, s, st);
-         p.text(c, Align2::CENTER_CENTER, "🛡", FontId::proportional(size * 0.55), w);
+            p.circle_stroke(c, s, st);
+            p.text(c, Align2::CENTER_CENTER, "🛡", FontId::proportional(size * 0.55), w);
         }
         Page::Mounts => {
             rr(pt(-0.9, -0.55), pt(0.9, 0.55));
@@ -1441,7 +1437,7 @@ pub fn sidebar_item(
 
     if !compact {
         // Elide il testo prima del pallino: nessuna etichetta, anche molto lunga
-        // o con finestra stretta, può sovrapporsi al indicatore di rischio.
+        // o con finestra stretta, può sovrapporsi all'indicatore di rischio.
         let text_left = rect.left() + TEXT_LEFT;
         let dot_center = Pos2::new(rect.right() - DOT_INSET, rect.center().y);
         let text_right = dot_center.x - DOT_RADIUS - DOT_CLEARANCE;

@@ -19,7 +19,7 @@ pub fn search_apt(query: &str) -> Vec<SynapticPkg> {
     let cmd = if clean_q.trim().is_empty() {
         "apt-cache search . | sort | head -n 150".to_string()
     } else {
-        format!("apt-cache search '{}' | sort | head -n 150", clean_q.trim())
+        format!("apt-cache search {} | sort | head -n 150", util::shq(clean_q.trim()))
     };
 
     let (_, out) = util::run_shell(&cmd, false);
@@ -49,10 +49,10 @@ impl App {
     }
 
     pub(crate) fn ui_synaptic(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::title(ui, "Gestore Pacchetti (Synaptic)");
+        ui::title(ui, t("Gestore Pacchetti (Synaptic)"));
         ui::hint(
             ui,
-            "Esplora, cerca, installa o rimuovi pacchetti DEB dai repository ufficiali. Clicca su un pacchetto per leggerne i dettagli.",
+            t("Esplora, cerca, installa o rimuovi pacchetti DEB dai repository ufficiali. Clicca su un pacchetto per leggerne i dettagli."),
         );
 
         // --- Barra di ricerca e filtri stile Synaptic ---
@@ -162,7 +162,7 @@ impl App {
                                 if ui::primary_button(ui, t("Installa"), self.action_enabled()).clicked() {
                                     action_cmd = Some((
                                         tf("Vuoi installare il pacchetto '{}'?", &[&pkg.name]),
-                                        format!("DEBIAN_FRONTEND=noninteractive apt-get install -y {}", pkg.name),
+                                        format!("DEBIAN_FRONTEND=noninteractive apt-get install -y {}", util::shq(&pkg.name)),
                                     ));
                                 }
                             } else {
@@ -172,7 +172,7 @@ impl App {
                                 {
                                     action_cmd = Some((
                                         tf("Vuoi rimuovere '{}'?", &[&pkg.name]),
-                                        format!("DEBIAN_FRONTEND=noninteractive apt-get remove -y {}", pkg.name),
+                                        format!("DEBIAN_FRONTEND=noninteractive apt-get remove -y {}", util::shq(&pkg.name)),
                                     ));
                                 }
                                 if ui
@@ -185,7 +185,7 @@ impl App {
                                 {
                                     action_cmd = Some((
                                         tf("Vuoi eliminare '{}' e tutti i suoi file di configurazione?", &[&pkg.name]),
-                                        format!("DEBIAN_FRONTEND=noninteractive apt-get purge -y {}", pkg.name),
+                                        format!("DEBIAN_FRONTEND=noninteractive apt-get purge -y {}", util::shq(&pkg.name)),
                                     ));
                                 }
                             }
@@ -198,7 +198,7 @@ impl App {
         // Caricamento dettagli pacchetto selezionato
         if let Some((idx, pkg_name)) = load_detail_pkg {
             self.synaptic_selected = Some(idx);
-            let (_, info) = util::run_shell(&format!("apt-cache show {} | head -n 35", pkg_name), false);
+            let (_, info) = util::run_shell(&format!("apt-cache show {} | head -n 35", util::shq(&pkg_name)), false);
             self.synaptic_details = info;
         }
 

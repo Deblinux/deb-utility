@@ -39,12 +39,23 @@ fn walk_dir(
     by_size: &mut HashMap<u64, Vec<PathBuf>>,
     seen: &mut usize,
     on_progress: &mut dyn FnMut(usize),
+    errors: &mut Vec<String>,
 ) {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
-        Err(_) => return,
+        Err(e) => {
+            errors.push(format!("✘ Impossibile leggere {}: {}", dir.display(), e));
+            return;
+        }
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                errors.push(format!("✘ Voce non leggibile in {}: {}", dir.display(), e));
+                continue;
+            }
+        };
         let path = entry.path();
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
@@ -53,13 +64,16 @@ fn walk_dir(
         }
         let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
-            Err(_) => continue,
+            Err(e) => {
+                errors.push(format!("✘ Impossibile leggere {}: {}", path.display(), e));
+                continue;
+            }
         };
         if meta.is_symlink() {
             continue;
         }
         if meta.is_dir() {
-            walk_dir(&path, skip_hidden, min_size, by_size, seen, on_progress);
+            walk_dir(&path, skip_hidden, min_size, by_size, seen, on_progress, errors);
         } else if meta.is_file() {
             *seen += 1;
             if *seen % 50 == 0 {
@@ -73,6 +87,19 @@ fn walk_dir(
     }
 }
 
+/// Invia nel log tutti gli errori di lettura raccolti durante la scansione.
+fn log_scan_errors(ch: &Chan, errors: &[String]) {
+    for e in errors {
+        ch.send(Msg::Log(e.clone()));
+    }
+    if !errors.is_empty() {
+        ch.send(Msg::Log(format!(
+            "✘ Scansione completata con {} errori di lettura.",
+            errors.len()
+        )));
+    }
+}
+
 pub fn scan_duplicates(root: &str, min_kb: u64, skip_hidden: bool) -> Vec<DuplicateGroup> {
     scan_duplicates_with(root, min_kb, skip_hidden, |_, _, _| {})
 }
@@ -83,10 +110,22 @@ pub fn scan_duplicates_with<F: FnMut(&str, usize, usize)>(
     root: &str,
     min_kb: u64,
     skip_hidden: bool,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Vec<DuplicateGroup> {
+    scan_duplicates_with_errors(root, min_kb, skip_hidden, on_progress).0
+}
+
+/// Come `scan_duplicates_with`, ma restituisce anche gli errori di lettura
+/// incontrati attraversando le cartelle, così possono essere segnalati nel log.
+pub fn scan_duplicates_with_errors<F: FnMut(&str, usize, usize)>(
+    root: &str,
+    min_kb: u64,
+    skip_hidden: bool,
+    mut on_progress: F,
+) -> (Vec<DuplicateGroup>, Vec<String>) {
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
     let mut seen = 0usize;
+    let mut errors = Vec::new();
     walk_dir(
         Path::new(root),
         skip_hidden,
@@ -94,6 +133,7 @@ pub fn scan_duplicates_with<F: FnMut(&str, usize, usize)>(
         &mut by_size,
         &mut seen,
         &mut |n| on_progress(t("Individuazione file"), n, 0),
+        &mut errors,
     );
     on_progress(t("Individuazione file"), seen, seen.max(1));
 
@@ -155,7 +195,7 @@ pub fn scan_duplicates_with<F: FnMut(&str, usize, usize)>(
         save_b.cmp(&save_a)
     });
 
-    groups
+    (groups, errors)
 }
 
 impl App {
@@ -193,10 +233,20 @@ impl App {
                             "duplicates",
                             t("Ricerca file duplicati in corso..."),
                         );
+                        if !Path::new(&dir).is_dir() {
+                            ch.send(Msg::Log(tf("Percorso non valido o non consentito: {}", &[&dir])));
+                            ch.send(Msg::Duplicates(Vec::new()));
+                            prog.finish(t("Scansione annullata"));
+                            return;
+                        }
                         ch.send(Msg::Log(format!("▶ Scansione duplicati in {dir}...")));
-                        let found = scan_duplicates_with(&dir, min_kb, skip, |phase, cur, total| {
-                            prog.step(cur, total, phase)
-                        });
+                        let (found, errors) = scan_duplicates_with_errors(
+                            &dir,
+                            min_kb,
+                            skip,
+                            |phase, cur, total| prog.step(cur, total, phase),
+                        );
+                        log_scan_errors(&ch, &errors);
                         ch.send(Msg::Log(format!("✔ Trovati {} gruppi di file duplicati.", found.len())));
                         ch.send(Msg::Duplicates(found));
                         prog.finish(t("Ricerca duplicati completata"));
@@ -217,20 +267,24 @@ impl App {
             return;
         }
 
-        // Calcolo spazio totale selezionato
+        // Calcolo spazio totale selezionato e relativo elenco di file: la
+        // selezione viene costruita una sola volta e riusata all'avvio della
+        // quarantena, evitando un secondo ciclo identico.
         let mut selected_count = 0usize;
         let mut selected_bytes = 0u64;
         let mut groups_fully_selected = 0usize;
+        let mut to_delete: Vec<PathBuf> = Vec::new();
         for g in &self.dup_groups {
             let all_sel = g.files.iter().all(|(_, s)| *s);
             if all_sel {
                 groups_fully_selected += 1;
             }
-            for (i, (_, sel)) in g.files.iter().enumerate() {
+            for (i, (p, sel)) in g.files.iter().enumerate() {
                 // se tutte le copie sono spuntate, la prima viene comunque conservata
                 if *sel && !(all_sel && i == 0) {
                     selected_count += 1;
                     selected_bytes += g.size;
+                    to_delete.push(p.clone());
                 }
             }
         }
@@ -258,19 +312,11 @@ impl App {
                         )
                         .clicked()
                     {
-                        let mut to_delete = Vec::new();
-                        for g in &self.dup_groups {
-                            // non cancellare mai tutte le copie di un file: la prima viene salvata
-                            let all_sel = g.files.iter().all(|(_, s)| *s);
-                            for (i, (p, sel)) in g.files.iter().enumerate() {
-                                if *sel && !(all_sel && i == 0) {
-                                    to_delete.push(p.clone());
-                                }
-                            }
-                        }
+                        // Elenco già calcolato insieme al conteggio visualizzato.
+                        let targets = to_delete.clone();
                         let msg = tf(
                             "Spostare {} file duplicati ({}) in quarantena? Potrai ripristinarli entro {} giorni.",
-                            &[&to_delete.len(), &cleaner::fmt_bytes(selected_bytes), &quarantine::RETENTION_DAYS],
+                            &[&targets.len(), &cleaner::fmt_bytes(selected_bytes), &quarantine::RETENTION_DAYS],
                         );
                         let dir = self.dup_dir.clone();
                         let min_kb = self.dup_min_kb;
@@ -281,7 +327,7 @@ impl App {
                                 "quarantine",
                                 t("Spostamento duplicati in quarantena in corso..."),
                             );
-                            match quarantine::quarantine_files(&to_delete, "File duplicati", false) {
+                            match quarantine::quarantine_files(&targets, "File duplicati", false) {
                                 Ok((moved, failed)) => {
                                     ch.send(Msg::QuarantineMessage(
                                         tf("Spostati {} file in quarantena, {} non spostati.", &[&moved, &failed]),
@@ -291,9 +337,13 @@ impl App {
                                 Err(e) => ch.send(Msg::QuarantineMessage(e, true)),
                             }
                             ch.send(Msg::QuarantineItems(quarantine::load().unwrap_or_default()));
-                            let found = scan_duplicates_with(&dir, min_kb, skip, |phase, cur, tot| {
-                                prog.step(cur, tot, phase)
-                            });
+                            let (found, errors) = scan_duplicates_with_errors(
+                                &dir,
+                                min_kb,
+                                skip,
+                                |phase, cur, tot| prog.step(cur, tot, phase),
+                            );
+                            log_scan_errors(&ch, &errors);
                             ch.send(Msg::Duplicates(found));
                             prog.finish(t("Spostamento completato"));
                         });

@@ -24,8 +24,8 @@ const PROTECTED_NAMES: &[&str] = &[
     "login.defs", "nsswitch.conf", "locale.gen", "localtime", "timezone", "issue", "motd",
 ];
 
-/// Lunghezza minima della ricerca: con 1-2 caratteri quasi tutto in /etc corrisponderebbe.
-const MIN_QUERY_LEN: usize = 3;
+/// Lunghezza minima della ricerca: con 1-3 caratteri quasi tutto in /etc corrisponderebbe.
+const MIN_QUERY_LEN: usize = 4;
 
 fn is_protected(name_lower: &str) -> bool {
     PROTECTED_NAMES.contains(&name_lower)

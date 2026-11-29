@@ -40,12 +40,15 @@ fn escape_html(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 pub fn generate_html_report(opts: &ReportOptions, output_path: &str) -> Result<String, &'static str> {
     let date = run_cmd("date", &["+%Y-%m-%d %H:%M:%S"]);
     let hostname = run_cmd("hostname", &[]);
     let host_escaped = escape_html(&hostname);
+    let date_escaped = escape_html(&date);
 
     let mut body = String::new();
 
@@ -158,7 +161,7 @@ pub fn generate_html_report(opts: &ReportOptions, output_path: &str) -> Result<S
         host_label = t("Host:"),
         date_label = t("Generato il:"),
         host_escaped = host_escaped,
-        date = date,
+        date = date_escaped,
         body = body,
     );
 

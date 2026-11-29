@@ -193,7 +193,6 @@ impl App {
                     ui.label(t("Nessun dato disponibile. Clicca su 'Aggiorna Analisi Avvio' per scansionare il sistema."));
                 } else {
                     let items = self.boot_items.clone();
-                    let busy = self.busy;
 
                     egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                         for item in &items {
@@ -212,7 +211,7 @@ impl App {
 
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let name = item.name.clone();
-                                    if ui.add_enabled(!busy, egui::Button::new(egui::RichText::new(t("Disabilita")))).clicked() {
+                                    if ui.add_enabled(self.action_enabled(), egui::Button::new(egui::RichText::new(t("Disabilita")))).clicked() {
                                         let script = format!("systemctl disable {}", util::shq(&name));
                                         let job = crate::cmd_job("boot", script, true);
                                         self.spawn(ctx, job);
@@ -289,6 +288,11 @@ impl App {
         }
     }
 
+    fn log_autostart_error(&mut self, message: String) {
+        self.log.push_str(&message);
+        self.log.push('\n');
+    }
+
     fn add_autostart_item(&mut self) {
         if self.new_autostart_name.is_empty() || self.new_autostart_exec.is_empty() {
             return;
@@ -296,11 +300,18 @@ impl App {
 
         let home = util::home();
         if home.is_empty() {
+            self.log_autostart_error(t("✘ Errore autostart: home dell'utente non disponibile").to_string());
             return;
         }
 
         let autostart_dir = PathBuf::from(&home).join(".config").join("autostart");
-        let _ = fs::create_dir_all(&autostart_dir);
+        if let Err(e) = fs::create_dir_all(&autostart_dir) {
+            self.log_autostart_error(tf(
+                "✘ Errore creazione cartella autostart ({}): {}",
+                &[&autostart_dir.display(), &e],
+            ));
+            return;
+        }
 
         let filename = format!("{}.desktop", self.new_autostart_name.to_lowercase().replace(' ', "_"));
         let file_path = autostart_dir.join(filename);
@@ -317,7 +328,13 @@ impl App {
             self.new_autostart_name, final_exec
         );
 
-        let _ = fs::write(file_path, content);
+        if let Err(e) = fs::write(&file_path, content) {
+            self.log_autostart_error(tf(
+                "✘ Errore scrittura autostart ({}): {}",
+                &[&file_path.display(), &e],
+            ));
+            return;
+        }
         self.autostart_items = read_autostart_items();
         self.new_autostart_name.clear();
         self.new_autostart_exec.clear();
@@ -327,20 +344,37 @@ impl App {
     fn toggle_autostart_item(&mut self, index: usize, enabled: bool) {
         if let Some(item) = self.autostart_items.get_mut(index) {
             item.enabled = enabled;
-            if let Ok(content) = fs::read_to_string(&item.file_path) {
-                let mut new_content = String::new();
-                for line in content.lines() {
-                    if line.starts_with("Hidden=") || line.starts_with("X-GNOME-Autostart-enabled=") {
-                        continue;
-                    }
-                    new_content.push_str(line);
-                    new_content.push('\n');
+            let path = item.file_path.clone();
+            let content = match fs::read_to_string(&path) {
+                Ok(content) => content,
+                Err(e) => {
+                    item.enabled = !enabled;
+                    self.log_autostart_error(tf(
+                        "✘ Errore lettura autostart ({}): {}",
+                        &[&path.display(), &e],
+                    ));
+                    return;
                 }
-                if !enabled {
-                    new_content.push_str("Hidden=true\n");
-                    new_content.push_str("X-GNOME-Autostart-enabled=false\n");
+            };
+
+            let mut new_content = String::new();
+            for line in content.lines() {
+                if line.starts_with("Hidden=") || line.starts_with("X-GNOME-Autostart-enabled=") {
+                    continue;
                 }
-                let _ = fs::write(&item.file_path, new_content);
+                new_content.push_str(line);
+                new_content.push('\n');
+            }
+            if !enabled {
+                new_content.push_str("Hidden=true\n");
+                new_content.push_str("X-GNOME-Autostart-enabled=false\n");
+            }
+            if let Err(e) = fs::write(&path, new_content) {
+                item.enabled = !enabled;
+                self.log_autostart_error(tf(
+                    "✘ Errore scrittura autostart ({}): {}",
+                    &[&path.display(), &e],
+                ));
             }
         }
     }
@@ -348,7 +382,13 @@ impl App {
     fn remove_autostart_item(&mut self, index: usize) {
         if index < self.autostart_items.len() {
             let item = self.autostart_items[index].clone();
-            let _ = fs::remove_file(item.file_path);
+            if let Err(e) = fs::remove_file(&item.file_path) {
+                self.log_autostart_error(tf(
+                    "✘ Errore rimozione autostart ({}): {}",
+                    &[&item.file_path.display(), &e],
+                ));
+                return;
+            }
             self.autostart_items = read_autostart_items();
         }
     }

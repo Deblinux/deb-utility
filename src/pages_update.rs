@@ -76,7 +76,15 @@ fn check_job() -> Job {
         let mut apt_prog =
             ProgressReporter::start(ch, "upd_apt", t("Ricerca aggiornamenti APT in corso..."));
         let ok = stream_into(ch, "upd_apt", APT_UPDATE, true, &mut apt_prog);
-        ch.send(Msg::Log(format!("{} apt-get update", mark(ok))));
+        ch.send(Msg::Log(format!(
+            "{} apt-get update: {}",
+            mark(ok),
+            if ok {
+                t("Ricerca aggiornamenti completata")
+            } else {
+                t("Operazione terminata con errori")
+            }
+        )));
         ch.send(Msg::UpdApt(read_apt_upgradable(), true));
         apt_prog.finish(t("Ricerca aggiornamenti completata"));
         // Attende anche Flatpak: così `busy` resta true finché entrambe le
@@ -97,7 +105,15 @@ fn upd_job(apt: bool, flat: bool, refresh: bool) -> Job {
                 let mut flat_prog =
                     ProgressReporter::start(&ch2, "upd_flat", t("Aggiornamento app Flatpak in corso..."));
                 let ok = stream_into(&ch2, "upd_flat", FLATPAK_UPDATE, false, &mut flat_prog);
-                ch2.send(Msg::Log(format!("{} Flatpak", mark(ok))));
+                ch2.send(Msg::Log(format!(
+                    "{} Flatpak: {}",
+                    mark(ok),
+                    if ok {
+                        t("Aggiornamento Flatpak completato")
+                    } else {
+                        t("Operazione terminata con errori")
+                    }
+                )));
                 ch2.send(Msg::UpdFlat(read_flatpak_updates()));
                 flat_prog.finish(t("Aggiornamento Flatpak completato"));
             }))
@@ -110,7 +126,15 @@ fn upd_job(apt: bool, flat: bool, refresh: bool) -> Job {
             let mut apt_prog =
                 ProgressReporter::start(ch, "upd_apt", t("Aggiornamento pacchetti APT in corso..."));
             let ok = stream_into(ch, "upd_apt", &script, true, &mut apt_prog);
-            ch.send(Msg::Log(format!("{} APT", mark(ok))));
+            ch.send(Msg::Log(format!(
+                "{} APT: {}",
+                mark(ok),
+                if ok {
+                    t("Aggiornamento APT completato")
+                } else {
+                    t("Operazione terminata con errori")
+                }
+            )));
             ch.send(Msg::UpdApt(read_apt_upgradable(), true));
             apt_prog.finish(t("Aggiornamento APT completato"));
         }
@@ -127,10 +151,10 @@ impl App {
     }
 
     pub(crate) fn ui_updates(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::title(ui, "Aggiornamenti");
+        ui::title(ui, t("Aggiornamenti"));
         ui::hint(
             ui,
-            "Gli aggiornamenti correggono errori e falle di sicurezza e portano novità. Premi «Cerca aggiornamenti» per vedere cosa è disponibile, poi aggiorna i pacchetti APT (il sistema Debian e i suoi programmi), le app Flatpak o tutto insieme.",
+            t("Gli aggiornamenti correggono errori e falle di sicurezza e portano novità. Premi «Cerca aggiornamenti» per vedere cosa è disponibile, poi aggiorna i pacchetti APT (il sistema Debian e i suoi programmi), le app Flatpak o tutto insieme."),
         );
 
         let (na, nf) = (self.upd_apt.len(), self.upd_flat.len());

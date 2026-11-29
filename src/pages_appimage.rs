@@ -4,6 +4,7 @@ use eframe::egui;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 #[derive(Clone)]
 pub struct AppImageItem {
@@ -56,17 +57,27 @@ pub fn scan_appimages() -> Vec<AppImageItem> {
     list
 }
 
+static APPIMAGES_CACHE: Mutex<Option<Vec<AppImageItem>>> = Mutex::new(None);
+
+/// Restituisce l'elenco memorizzato; con `force` riesegue la scansione.
+fn cached_appimages(force: bool) -> Vec<AppImageItem> {
+    let mut cache = APPIMAGES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if force || cache.is_none() {
+        *cache = Some(scan_appimages());
+    }
+    cache.clone().unwrap_or_default()
+}
+
 pub fn integrate_appimage(item: &AppImageItem) -> Result<(), String> {
     let home = util::home();
     let desktop_dir = PathBuf::from(&home).join(".local/share/applications");
     fs::create_dir_all(&desktop_dir).map_err(|e| e.to_string())?;
 
     // Rendi eseguibile
-    if let Ok(md) = item.path.symlink_metadata() {
-        let mut perms = md.permissions();
-        perms.set_mode(perms.mode() | 0o755);
-        let _ = fs::set_permissions(&item.path, perms);
-    }
+    let md = item.path.symlink_metadata().map_err(|e| e.to_string())?;
+    let mut perms = md.permissions();
+    perms.set_mode(perms.mode() | 0o755);
+    fs::set_permissions(&item.path, perms).map_err(|e| e.to_string())?;
 
     let p_str = item.path.to_str().ok_or(t("Percorso non valido"))?;
     let content = format!(
@@ -81,7 +92,14 @@ pub fn integrate_appimage(item: &AppImageItem) -> Result<(), String> {
     );
     fs::write(&item.desktop_file, content).map_err(|e| e.to_string())?;
     let apps = format!("{}/.local/share/applications", util::home());
-    let _ = util::run_shell(&format!("update-desktop-database {} 2>/dev/null", util::shq(&apps)), false);
+    let (ok, out) = util::run_shell(&format!("update-desktop-database {} 2>/dev/null", util::shq(&apps)), false);
+    if !ok {
+        return Err(format!(
+            "{}: {}",
+            t("Aggiornamento del database delle applicazioni non riuscito"),
+            util::tail(out.trim(), 3).replace('\n', " | ")
+        ));
+    }
     Ok(())
 }
 
@@ -94,7 +112,13 @@ impl App {
         });
         ui.add_space(3.0);
 
-        let items = scan_appimages();
+        ui.horizontal(|ui| {
+            if ui.button(t("🔄 Ricarica elenco")).clicked() {
+                let n = cached_appimages(true).len();
+                self.log.push_str(&format!("✔ {} {}\n", t("AppImage rilevate:"), n));
+            }
+        });
+        let items = cached_appimages(false);
         if items.is_empty() {
             ui::card(ui, |ui| {
                 ui.label(t("Nessuna AppImage trovata. Copia i tuoi file .AppImage in ~/Applications o ~/.local/bin."));
@@ -112,13 +136,47 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if item.is_integrated {
                             if ui.button(t("Rimuovi dal menu")).clicked() {
-                                let _ = fs::remove_file(&item.desktop_file);
-                                let apps = format!("{}/.local/share/applications", util::home());
-                                let _ = util::run_shell(&format!("update-desktop-database {} 2>/dev/null", util::shq(&apps)), false);
+                                match fs::remove_file(&item.desktop_file) {
+                                    Ok(()) => {
+                                        let apps = format!("{}/.local/share/applications", util::home());
+                                        let (ok, out) = util::run_shell(
+                                            &format!("update-desktop-database {} 2>/dev/null", util::shq(&apps)),
+                                            false,
+                                        );
+                                        if ok {
+                                            self.log.push_str(&format!("✔ {} {}\n", t("Rimossa dal menu:"), item.name));
+                                        } else {
+                                            self.log.push_str(&format!(
+                                                "✘ {} {} — {}\n",
+                                                t("Database delle applicazioni non aggiornato per"),
+                                                item.name,
+                                                util::tail(out.trim(), 3).replace('\n', " | ")
+                                            ));
+                                        }
+                                        let _ = cached_appimages(true);
+                                    }
+                                    Err(e) => self.log.push_str(&format!(
+                                        "✘ {} {} — {}\n",
+                                        t("Rimozione dal menu non riuscita per"),
+                                        item.name,
+                                        e
+                                    )),
+                                }
                             }
                         } else {
                             if ui::primary_button(ui, t("Integra nel menu"), true).clicked() {
-                                let _ = integrate_appimage(&item);
+                                match integrate_appimage(&item) {
+                                    Ok(()) => {
+                                        self.log.push_str(&format!("✔ {} {}\n", t("AppImage integrata nel menu:"), item.name));
+                                        let _ = cached_appimages(true);
+                                    }
+                                    Err(e) => self.log.push_str(&format!(
+                                        "✘ {} {} — {}\n",
+                                        t("Integrazione AppImage non riuscita per"),
+                                        item.name,
+                                        e
+                                    )),
+                                }
                             }
                         }
 

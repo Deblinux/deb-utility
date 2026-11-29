@@ -1,4 +1,4 @@
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use std::process::Command;
 
 #[derive(Debug, Clone)]
@@ -42,6 +42,7 @@ pub fn get_installed_snaps() -> Result<Vec<SnapApp>, &'static str> {
 
     Ok(apps)
 }
+
 /// Disinstalla un pacchetto Snap richiedendo i privilegi di amministratore.
 pub fn remove_snap(package_name: &str) -> Result<(), String> {
     let output = Command::new("pkexec")
@@ -49,13 +50,19 @@ pub fn remove_snap(package_name: &str) -> Result<(), String> {
         .arg("remove")
         .arg(package_name)
         .output()
-        .map_err(|e| format!("Execution error: {}", e))?;
+        .map_err(|e| tf("Errore esecuzione pkexec: {}", &[&e]))?;
 
     if output.status.success() {
         Ok(())
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(format!("Removal error: {}", stderr.trim()))
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = detail.trim();
+        let base = t("Rimozione terminata con errori: controlla l'output.");
+        Err(if detail.is_empty() {
+            base.to_string()
+        } else {
+            format!("{base}: {detail}")
+        })
     }
 }
 
@@ -67,13 +74,20 @@ pub fn refresh_snap(package_name: Option<&str>) -> Result<(), String> {
         cmd.arg(pkg);
     }
 
-    let output = cmd.output()
-        .map_err(|e| format!("Execution error: {}", e))?;
+    let output = cmd
+        .output()
+        .map_err(|e| tf("Errore esecuzione pkexec: {}", &[&e]))?;
 
     if output.status.success() {
         Ok(())
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(format!("Update error: {}", stderr.trim()))
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = detail.trim();
+        let base = t("Operazione terminata con errori");
+        Err(if detail.is_empty() {
+            base.to_string()
+        } else {
+            format!("{base}: {detail}")
+        })
     }
 }

@@ -66,25 +66,40 @@ fn path() -> PathBuf {
         Config { quick_clean, lang, dark_mode, check_updates }
     }
 
-    pub fn save(&self) {
+    pub fn save(&self) -> Result<(), String> {
         let p = Self::path();
+        let failed = |e: &std::io::Error| {
+            tf("Salvataggio fallito: {}", &[&format!("{}: {}", p.display(), e)])
+        };
         if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
+            std::fs::create_dir_all(d).map_err(|e| failed(&e))?;
         }
-        let _ = std::fs::write(&p, format!(
+        std::fs::write(&p, format!(
                 "quick_clean={}\nlang={}\ndark_mode={}\ncheck_updates={}\n",
                 if self.quick_clean { 1 } else { 0 },
                 i18n::code_of(self.lang),
                 if self.dark_mode { 1 } else { 0 },
                 if self.check_updates { 1 } else { 0 }
-            ));
+            ))
+            .map_err(|e| failed(&e))?;
 
         if let (Ok(uid), Ok(gid)) = (std::env::var("PKEXEC_UID"), std::env::var("PKEXEC_GID")) {
-            let _ = std::process::Command::new("chown")
+            match std::process::Command::new("chown")
                 .arg(format!("{}:{}", uid, gid))
                 .arg(&p)
-                .status();
+                .status()
+            {
+                Ok(status) if status.success() => {}
+                Ok(status) => {
+                    return Err(tf(
+                        "Salvataggio fallito: {}",
+                        &[&format!("{}: chown {}", p.display(), status)],
+                    ));
+                }
+                Err(e) => return Err(failed(&e)),
+            }
         }
+        Ok(())
     }
 
     pub fn reset() {
@@ -115,13 +130,23 @@ fn canonical_apt_source(path: &str) -> Option<PathBuf> {
 }
 
 impl App {
+    /// Salva le preferenze e riporta nel log eventuali errori di scrittura.
+    fn save_settings(&mut self) {
+        if let Err(e) = self.cfg.save() {
+            self.log.push_str(&e);
+            if !self.log.ends_with('\n') {
+                self.log.push('\n');
+            }
+        }
+    }
+
     // ----- Sicurezza e firewall
 pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui::title(ui, t("Sicurezza e firewall"));
         ui::sub_tabs(
             ui,
             &mut self.sub,
-            &["Firewall UFW", "Audit permessi", "Chiavi SSH", "Scanner Rootkit"],
+            &[t("Firewall UFW"), t("Audit permessi"), t("Chiavi SSH"), t("Scanner Rootkit")],
         );
 
         match self.sub {
@@ -152,15 +177,19 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
 
     // ----- Backup
     pub(crate) fn ui_backup(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::title(ui, "Gestione backup");
-        ui::sub_tabs(ui, &mut self.sub, &["File e cartelle", "Pacchetti di sistema", "Punti di ripristino"]);
+        ui::title(ui, t("Gestione backup"));
+        ui::sub_tabs(
+            ui,
+            &mut self.sub,
+            &[t("File e cartelle"), t("Pacchetti di sistema"), t("Punti di ripristino")],
+        );
         let user = util::shq(&util::username());
         let dst = util::shq(self.backup_dst.trim());
         match self.sub {
             0 => {
                 ui::hint(
                 ui,
-                "Copia le tue cartelle importanti (documenti, foto...) in un'altra posizione, meglio se su un disco esterno. Indica la sorgente e la destinazione e premi «Avvia backup».",
+                t("Copia le tue cartelle importanti (documenti, foto...) in un'altra posizione, meglio se su un disco esterno. Indica la sorgente e la destinazione e premi «Avvia backup»."),
             );
                 ui.horizontal(|ui| {
                     ui.label(t("Sorgente:  "));
@@ -183,7 +212,7 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
             1 => {
                 ui::hint(
                 ui,
-                "Salva l'elenco dei programmi installati e dei repository, così dopo una reinstallazione puoi ripristinare tutto con pochi clic. Non salva i tuoi file personali: per quelli usa «File e cartelle».",
+                t("Salva l'elenco dei programmi installati e dei repository, così dopo una reinstallazione puoi ripristinare tutto con pochi clic. Non salva i tuoi file personali: per quelli usa «File e cartelle»."),
             );
                 ui.horizontal(|ui| {
                     ui.label(t("Cartella dei backup:"));
@@ -215,7 +244,7 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
             _ => {
                 ui::hint(
                     ui,
-                    "Qui vedi gli snapshot di Timeshift e le cartelle di ripristino presenti sul sistema. Puoi selezionarne uno o più oppure rimuoverli tutti: prima della cancellazione viene chiesta conferma e l'operazione usa pkexec. Premi «Aggiorna elenco» per cercare i punti disponibili.",
+                    t("Qui vedi gli snapshot di Timeshift e le cartelle di ripristino presenti sul sistema. Puoi selezionarne uno o più oppure rimuoverli tutti: prima della cancellazione viene chiesta conferma e l'operazione usa pkexec. Premi «Aggiorna elenco» per cercare i punti disponibili."),
                 );
                 ui.horizontal_wrapped(|ui| {
                     if ui.add_enabled(self.action_enabled(), egui::Button::new(t("🔄 Aggiorna elenco"))).clicked() {
@@ -361,7 +390,7 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
 
     // ----- Log debug
     pub(crate) fn ui_log(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::title(ui, "Log debug");
+        ui::title(ui, t("Log debug"));
         ui.horizontal(|ui| {
             if ui.button(if self.log_pause { t("▶ Riprendi") } else { t("⏸ Pausa") }).clicked() {
                 self.log_pause = !self.log_pause;
@@ -394,7 +423,7 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
 
     // ----- File shredder
     pub(crate) fn ui_shredder(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::title(ui, "Distruggi file sicuro");
+        ui::title(ui, t("Distruggi file sicuro"));
         ui.label(t("Sovrascrive più volte il file con dati casuali e zeri, poi lo elimina. L'operazione è irreversibile."));
         ui.add_space(2.0);
         ui.label(egui::RichText::new(t("File e cartelle da distruggere (uno per riga):")).strong());
@@ -462,7 +491,7 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
 
     // ----- Impostazioni
     pub(crate) fn ui_settings(&mut self, ui: &mut egui::Ui) {
-        ui::title(ui, "Impostazioni");
+        ui::title(ui, t("Impostazioni"));
         ui.heading(t("Lingua"));
         let mut lang = self.cfg.lang;
         // Lingue e nomi arrivano da lang/langs.tsv: nessun indice o conteggio hardcoded.
@@ -476,7 +505,7 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if lang != self.cfg.lang {
             self.cfg.lang = lang;
             i18n::set_lang(lang);
-            self.cfg.save();
+            self.save_settings();
         }
         ui.add_space(4.0);
         ui.heading(t("Opzioni generali"));
@@ -484,19 +513,19 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
             .checkbox(&mut self.cfg.quick_clean, t("Pulizia rapida della cache utente all'avvio"))
             .changed()
         {
-            self.cfg.save();
+            self.save_settings();
         }
         if ui
             .checkbox(&mut self.cfg.dark_mode, t("Tema scuro dell'interfaccia"))
             .changed()
         {
-            self.cfg.save();
+            self.save_settings();
         }
         if ui
             .checkbox(&mut self.cfg.check_updates, t("Controlla aggiornamenti all'avvio"))
             .changed()
         {
-            self.cfg.save();
+            self.save_settings();
         }
         ui.add_space(4.0);
         ui.heading(t("Password amministratore"));

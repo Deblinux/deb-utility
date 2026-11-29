@@ -1,9 +1,32 @@
 use crate::i18n::t;
 use crate::{ui, util, App};
 use eframe::egui;
+use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+thread_local! {
+    /// Evita di lanciare `ssh-add` a ogni frame: lo stato cambia raramente.
+    static SSH_AGENT_CACHE: Cell<Option<(Instant, bool)>> = Cell::new(None);
+}
+
+fn ssh_agent_active() -> bool {
+    const TTL: Duration = Duration::from_secs(5);
+    let now = Instant::now();
+    SSH_AGENT_CACHE.with(|cache| {
+        if let Some((checked_at, active)) = cache.get() {
+            if now.saturating_duration_since(checked_at) < TTL {
+                return active;
+            }
+        }
+        let (_, agent_out) = util::run_shell("ssh-add -l 2>/dev/null", false);
+        let active = !agent_out.contains("Could not open a connection") && !agent_out.trim().is_empty();
+        cache.set(Some((now, active)));
+        active
+    })
+}
 
 #[derive(Clone)]
 pub struct InsecureFile {
@@ -161,7 +184,7 @@ impl App {
                         ui.label(egui::RichText::new(format!("{:04o} ➔ {:04o}", item.current_mode, item.recommended_mode)).strong().color(ui::semantic_text(ui::WARN)));
                         ui.label(item.path.display().to_string());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button(t("Correggi")).clicked() {
+                            if ui.add_enabled(self.action_enabled(), egui::Button::new(t("Correggi"))).clicked() {
                                 match fix_permission(&item) {
                                     Ok(()) => self.log.push_str(&format!(
                                         "✔ Permessi corretti: {}\n",
@@ -220,23 +243,27 @@ impl App {
                 );
                 self.spawn(ctx, crate::cmd_job("ssh", script, false));
             }
-            let (_, agent_out) = util::run_shell("ssh-add -l 2>/dev/null", false);
-            let agent_active = !agent_out.contains("Could not open a connection") && !agent_out.trim().is_empty();
+            let agent_active = ssh_agent_active();
             let agent_label = if agent_active { t("SSH-Agent attivo") } else { t("SSH-Agent non attivo o vuoto") };
             ui::led(ui, Some(agent_active), agent_label);
         });
         ui.add_space(3.0);
 
-        for (name, pub_content) in keys {
+        for (name, pub_content) in &mut keys {
             ui::card(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(&name).strong().size(18.0).color(ui::text_primary()));
-                    if ui.button(t("📋 Copia chiave pubblica")).clicked() {
+                    ui.label(egui::RichText::new(name.as_str()).strong().size(18.0).color(ui::text_primary()));
+                    if ui.add_enabled(self.action_enabled(), egui::Button::new(t("📋 Copia chiave pubblica"))).clicked() {
                         ctx.copy_text(pub_content.clone());
                         self.log.push_str(&format!("✔ Chiave {name} copiata negli appunti!\n"));
                     }
                 });
-                ui.add(egui::TextEdit::multiline(&mut pub_content.as_str()).desired_rows(2).desired_width(ui::fit_width(ui, 420.0, 160.0)));
+                ui.add(
+                    egui::TextEdit::multiline(pub_content)
+                        .interactive(false)
+                        .desired_rows(2)
+                        .desired_width(ui::fit_width(ui, 420.0, 160.0)),
+                );
             });
             ui.add_space(3.0);
         }
@@ -266,13 +293,13 @@ impl App {
         }
 
         ui.horizontal_wrapped(|ui| {
-            if have_chk && ui.button(t("🔍 Scansione rapida (chkrootkit)")).clicked() {
+            if have_chk && ui.add_enabled(self.action_enabled(), egui::Button::new(t("🔍 Scansione rapida (chkrootkit)"))).clicked() {
                 self.spawn(ctx, crate::cmd_job("rootkit", "chkrootkit -q 2>&1 | grep -iE 'INFECTED|Vulnerable|Warning' || echo 'Nessuna minaccia evidente rilevata.'".into(), true));
             }
-            if have_rkh && ui.button(t("🔬 Scansione completa (rkhunter)")).clicked() {
+            if have_rkh && ui.add_enabled(self.action_enabled(), egui::Button::new(t("🔬 Scansione completa (rkhunter)"))).clicked() {
                 self.spawn(ctx, crate::cmd_job("rootkit", "rkhunter --check --sk --rwo 2>&1".into(), true));
             }
-            if have_rkh && ui.button(t("Aggiorna firme rkhunter")).clicked() {
+            if have_rkh && ui.add_enabled(self.action_enabled(), egui::Button::new(t("Aggiorna firme rkhunter"))).clicked() {
                 self.spawn(ctx, crate::cmd_job("rootkit", "rkhunter --update && rkhunter --propupd".into(), true));
             }
             if self.busy {

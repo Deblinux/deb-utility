@@ -5,7 +5,7 @@
 //! `last-run.json` e `last-run.log` nella cartella di stato. Non viene usato
 //! alcun crate JSON aggiuntivo: i file sono generati e letti da questo modulo.
 
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::util;
 use std::fs;
 use std::path::PathBuf;
@@ -128,7 +128,7 @@ fn read_schedule_text() -> Result<Option<String>, String> {
     if last_error.is_empty() {
         Ok(None)
     } else {
-        Err(format!("Impossibile leggere la pianificazione ({last_error})"))
+        Err(tf("Errore nella lettura dello stato del timer: {}", &[&last_error]))
     }
 }
 
@@ -151,8 +151,12 @@ impl LastRun {
             None => return Ok(None),
         };
         let timestamp = json_string(&text, "timestamp").unwrap_or_default();
-        let status = json_string(&text, "status")
-            .ok_or_else(|| format!("Stato non valido in {}: campo status mancante", path.display()))?;
+        let status = json_string(&text, "status").ok_or_else(|| {
+            tf(
+                "Errore nella lettura dello stato del timer: {}",
+                &[&format!("{}: campo status mancante o non valido", path.display())],
+            )
+        })?;
         let exit_code = json_i64(&text, "exit_code").unwrap_or(0) as i32;
         let freed_bytes = json_u64(&text, "freed_bytes").unwrap_or(0);
         let freed_human = json_string(&text, "freed_human").unwrap_or_default();
@@ -234,7 +238,12 @@ pub fn read_status(idle_label: &str) -> TimerStatus {
         false
     } else {
         if !ok {
-            errors.push(raw.trim().to_string());
+            let detail = raw.trim();
+            errors.push(if detail.is_empty() {
+                t("Operazione terminata con errori").to_string()
+            } else {
+                detail.to_string()
+            });
         }
         false
     };
@@ -392,7 +401,7 @@ fn read_state_file(name: &str) -> Result<Option<(PathBuf, String)>, String> {
     if last_error.is_empty() {
         Ok(None)
     } else {
-        Err(format!("Impossibile leggere lo stato di DebUtility ({last_error})"))
+        Err(tf("Errore nella lettura dello stato del timer: {}", &[&last_error]))
     }
 }
 
@@ -407,8 +416,12 @@ pub fn read_log() -> Result<String, String> {
 pub fn install_units(schedule: &Schedule, executable: Option<&str>) -> Result<(), String> {
     schedule.save()?;
     let dir = unit_dir()?;
-    fs::create_dir_all(&dir)
-        .map_err(|e| format!("Impossibile creare {}: {e}", dir.display()))?;
+    fs::create_dir_all(&dir).map_err(|e| {
+        tf(
+            "Errore nella configurazione del timer: {}",
+            &[&format!("{}: {e}", dir.display())],
+        )
+    })?;
     util::write_atomic(
         &dir.join(SERVICE_UNIT),
         &service_content(&schedule.include, executable),
@@ -459,7 +472,12 @@ pub fn disable_units() -> Result<String, String> {
             }
         }
         if !ok && !benign_disable_error(text) {
-            errors.push(format!("{unit}: {text}"));
+            let detail = if text.is_empty() {
+                t("Operazione terminata con errori")
+            } else {
+                text
+            };
+            errors.push(format!("{unit}: {detail}"));
         }
     }
     let (_, stop) = util::run_shell(
@@ -484,7 +502,12 @@ pub fn disable_units() -> Result<String, String> {
         }
     }
     if !ok {
-        errors.push(format!("daemon-reload: {}", reload.trim()));
+        let detail = if reload.is_empty() {
+            t("Operazione terminata con errori")
+        } else {
+            reload
+        };
+        errors.push(format!("daemon-reload: {detail}"));
     }
     if errors.is_empty() {
         Ok(out)
@@ -522,7 +545,12 @@ pub fn enable_units() -> Result<String, String> {
     if ok {
         Ok(out)
     } else {
-        Err(out.trim().to_string())
+        let detail = out.trim();
+        Err(if detail.is_empty() {
+            t("Operazione terminata con errori").to_string()
+        } else {
+            detail.to_string()
+        })
     }
 }
 
@@ -625,36 +653,97 @@ fn after_key<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     Some(text[colon..].trim_start())
 }
 
-fn json_string(text: &str, key: &str) -> Option<String> {
-    let rest = after_key(text, key)?;
-    if !rest.starts_with('"') {
+/// Contenuto grezzo della prima stringa JSON, con l'indice della virgoletta di
+/// chiusura. Le virgolette precedute da una barra non terminano la stringa.
+fn quoted_raw(text: &str) -> Option<(&str, usize)> {
+    if !text.starts_with('"') {
         return None;
     }
-    let mut out = String::new();
     let mut escaped = false;
-    for c in rest[1..].chars() {
+    for (i, c) in text[1..].char_indices() {
         if escaped {
-            match c {
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                other => {
-                    out.push('\\');
-                    out.push(other);
-                }
-            }
             escaped = false;
         } else if c == '\\' {
             escaped = true;
         } else if c == '"' {
-            return Some(out);
-        } else {
-            out.push(c);
+            return Some((&text[1..1 + i], 1 + i));
         }
     }
     None
+}
+
+/// Decodifica gli escape usati da `jstr`: `\\uXXXX`, `\\b`, `\\f` e le coppie
+/// surrogate. Le sequenze non valide vengono conservate come testo.
+fn unescape(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '\\' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i >= chars.len() {
+            out.push('\\');
+            break;
+        }
+        match chars[i] {
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'b' => out.push('\u{0008}'),
+            'f' => out.push('\u{000c}'),
+            '"' => out.push('"'),
+            '\\' => out.push('\\'),
+            '/' => out.push('/'),
+            'u' => {
+                if i + 4 < chars.len() {
+                    let hex: String = chars[i + 1..i + 5].iter().collect();
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        // Coppia surrogate UTF-16: la concateniamo in un solo carattere.
+                        if (0xd800..=0xdbff).contains(&code)
+                            && i + 10 < chars.len()
+                            && chars[i + 5] == '\\'
+                            && chars[i + 6] == 'u'
+                        {
+                            let low_hex: String = chars[i + 7..i + 11].iter().collect();
+                            if let Ok(low) = u32::from_str_radix(&low_hex, 16) {
+                                if (0xdc00..=0xdfff).contains(&low) {
+                                    let combined =
+                                        0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                                    if let Some(ch) = char::from_u32(combined) {
+                                        out.push(ch);
+                                        i += 11;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(ch) = char::from_u32(code) {
+                            out.push(ch);
+                            i += 5;
+                            continue;
+                        }
+                    }
+                    out.push_str("\\u");
+                    out.push_str(&hex);
+                    i += 5;
+                    continue;
+                }
+                out.push_str("\\u");
+            }
+            other => out.push(other),
+        }
+        i += 1;
+    }
+    out
+}
+
+fn json_string(text: &str, key: &str) -> Option<String> {
+    let (raw, _) = quoted_raw(after_key(text, key)?)?;
+    Some(unescape(raw))
 }
 
 fn json_number(text: &str, key: &str) -> Option<String> {
@@ -685,43 +774,12 @@ fn json_array(text: &str, key: &str) -> Option<Vec<String>> {
     let mut items = Vec::new();
     let mut rest = body;
     while let Some(start) = rest.find('"') {
-        rest = &rest[start + 1..];
-        let mut escaped = false;
-        let mut end = None;
-        for (i, c) in rest.char_indices() {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                end = Some(i);
-                break;
-            }
-        }
-        let end = match end {
-            Some(i) => i,
+        let (raw, end) = match quoted_raw(&rest[start..]) {
+            Some(parsed) => parsed,
             None => break,
         };
-        let raw = &rest[..end];
-        let mut value = String::new();
-        let mut escaped = false;
-        for c in raw.chars() {
-            if escaped {
-                match c {
-                    'n' => value.push('\n'),
-                    'r' => value.push('\r'),
-                    't' => value.push('\t'),
-                    other => value.push(other),
-                }
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else {
-                value.push(c);
-            }
-        }
-        items.push(value);
-        rest = &rest[end + 1..];
+        items.push(unescape(raw));
+        rest = &rest[start + end + 1..];
     }
     Some(items)
 }
@@ -738,6 +796,23 @@ mod tests {
         assert_eq!(
             json_array(text, "selected"),
             Some(vec!["user_cache".into(), "empty_dirs".into()])
+        );
+    }
+
+    #[test]
+    fn parser_decodifica_gli_escape_unicode() {
+        let text = format!(
+            "{{\n  \"status\": {},\n  \"warnings\": {}\n}}\n",
+            jstr("attenzione\u{7}\u{1f642}"),
+            jarr(&["rigA\nB".into(), "emoji \u{1f600}".into()])
+        );
+        assert_eq!(
+            json_string(&text, "status").as_deref(),
+            Some("attenzione\u{7}\u{1f642}")
+        );
+        assert_eq!(
+            json_array(&text, "warnings"),
+            Some(vec!["rigA\nB".into(), "emoji \u{1f600}".into()])
         );
     }
 }

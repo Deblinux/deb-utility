@@ -346,7 +346,11 @@ pub fn purge_expired() -> Result<usize, String> {
         }
     }
     if readded {
-        save(&items)?;
+        // Il manifesto era stato privato delle voci che non è stato possibile
+        // eliminare: se il secondo salvataggio fallisce i file restano orfani.
+        // Segnala l'errore con un messaggio localizzato invece di ignorarlo.
+        save(&items)
+            .map_err(|e| tf("Errore nella scadenza della quarantena: {}", &[&e.to_string()]))?;
     }
     Ok(removed)
 }
@@ -382,7 +386,10 @@ impl App {
             });
             ui.add_space(3.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.button(t("Aggiorna elenco")).clicked() {
+                if ui
+                    .add_enabled(self.action_enabled(), egui::Button::new(t("Aggiorna elenco")))
+                    .clicked()
+                {
                     self.refresh_quarantine();
                 }
                 if ui

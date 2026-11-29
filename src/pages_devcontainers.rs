@@ -44,11 +44,14 @@ pub struct Category {
 
 impl Category {
     pub fn recoverable(&self) -> u64 {
-        self.items.iter().map(|i| i.size).sum()
+        self.items.iter().fold(0u64, |sum, i| sum.saturating_add(i.size))
     }
 
     pub fn selected_size(&self) -> u64 {
-        self.items.iter().filter(|i| i.selected).map(|i| i.size).sum()
+        self.items
+            .iter()
+            .filter(|i| i.selected)
+            .fold(0u64, |sum, i| sum.saturating_add(i.size))
     }
 }
 
@@ -103,7 +106,7 @@ struct Stats {
 fn dir_stats(path: &Path) -> Stats {
     fn walk(p: &Path, st: &mut Stats) {
         let Ok(md) = fs::symlink_metadata(p) else { return };
-        st.bytes += md.len();
+        st.bytes = st.bytes.saturating_add(md.len());
         if let Ok(m) = md.modified() {
             if m > st.modified {
                 st.modified = m;
@@ -228,6 +231,10 @@ fn find_named<F: FnMut(f32, &str)>(
 
     let mut state = Finder { visited: 0, found: Vec::new() };
     walk(home, 0, name, skip, &mut state, progress);
+    progress(
+        1.0,
+        &format!("{}: {} {}", name, state.visited, t("cartelle esaminate")),
+    );
     state.found
 }
 
@@ -362,17 +369,18 @@ fn parse_size(s: &str) -> Option<u64> {
     Some((n * mult).max(0.0) as u64)
 }
 
-/// (etichetta, suffisso comando prune) per ogni tipo restituito da `system df`.
+/// (chiave dell'etichetta, suffisso comando prune) per ogni tipo restituito da `system df`.
+/// La traduzione va applicata una sola volta, quando viene creato l'elemento della lista.
 fn container_action(typ: &str) -> Option<(&'static str, &'static str)> {
     let l = typ.to_ascii_lowercase();
     if l.contains("image") {
-        Some((t("Immagini non utilizzate"), "image prune -af"))
+        Some(("Immagini non utilizzate", "image prune -af"))
     } else if l.contains("container") {
-        Some((t("Container fermi"), "container prune -f"))
+        Some(("Container fermi", "container prune -f"))
     } else if l.contains("build") || l.contains("cache") {
-        Some((t("Cache di build"), "builder prune -af"))
+        Some(("Cache di build", "builder prune -af"))
     } else if l.contains("volume") {
-        Some((t("Volumi orfani"), "volume prune -f"))
+        Some(("Volumi orfani", "volume prune -f"))
     } else {
         None
     }
@@ -380,7 +388,7 @@ fn container_action(typ: &str) -> Option<(&'static str, &'static str)> {
 
 fn scan_container(runtime: &str, progress: &mut impl FnMut(f32, &str)) -> Vec<Item> {
     let (ok, out) = util::run_shell(&format!("{runtime} system df --format json 2>/dev/null"), false);
-    progress(0.35, t("Lettura dell'utilizzo disco del motore container..."));
+    progress(0.05, t("Lettura dell'utilizzo disco del motore container..."));
 
     let mut rows: Vec<(String, u64)> = Vec::new();
     if ok {
@@ -391,17 +399,13 @@ fn scan_container(runtime: &str, progress: &mut impl FnMut(f32, &str)) -> Vec<It
                 rows.push((typ, rec.max(0.0) as u64));
                 continue;
             }
-            // Podman può restituire oggetti annidati per tipo.
-            for (key, alias) in [
-                ("Images", t("Immagini non utilizzate")),
-                ("Containers", t("Container fermi")),
-                ("BuildCache", t("Cache di build")),
-                ("Build", t("Cache di build")),
-                ("Volumes", t("Volumi orfani")),
-            ] {
+            // Podman può restituire oggetti annidati per tipo: si conservano le
+            // chiavi grezze, così `container_action` può riconoscerle in ogni lingua.
+            for key in ["Images", "Containers", "BuildCache", "Build", "Volumes"] {
                 if let Some(inner) = nested_object(&obj, key) {
                     let rec = json_num(inner, &["Reclaimable", "reclaimable"]).unwrap_or(0.0);
-                    rows.push((alias.to_string(), rec.max(0.0) as u64));
+                    let typ = if key == "Build" { "BuildCache" } else { key };
+                    rows.push((typ.to_string(), rec.max(0.0) as u64));
                 }
             }
         }
@@ -422,8 +426,9 @@ fn scan_container(runtime: &str, progress: &mut impl FnMut(f32, &str)) -> Vec<It
 
     let mut items = Vec::new();
     for (i, (typ, size)) in rows.iter().enumerate() {
-        progress(0.4 + 0.55 * (i + 1) as f32 / rows.len().max(1) as f32, typ.as_str());
-        let Some((label, action)) = container_action(typ) else { continue };
+        progress(0.06 + 0.24 * (i + 1) as f32 / rows.len().max(1) as f32, typ.as_str());
+        let Some((label_key, action)) = container_action(typ) else { continue };
+        let label = t(label_key);
         if items.iter().any(|it: &Item| it.label == label) {
             continue;
         }
@@ -438,6 +443,7 @@ fn scan_container(runtime: &str, progress: &mut impl FnMut(f32, &str)) -> Vec<It
             remove_cmd: Some(cmd),
         });
     }
+    progress(0.30, t("Scansione completata"));
     items
 }
 
@@ -468,9 +474,11 @@ fn scan_rust(home: &Path, progress: &mut impl FnMut(f32, &str)) -> Vec<Item> {
             remove_cmd: None,
         });
     }
-    progress(0.25, t("Ricerca di cartelle target/ nella home..."));
+    progress(0.33, t("Ricerca di cartelle target/ nella home..."));
 
-    let found = find_named(home, "target", SKIP_RUST, progress);
+    let found = find_named(home, "target", SKIP_RUST, &mut |frac, detail| {
+        progress(0.34 + 0.26 * frac, detail);
+    });
     for (dir, st) in found {
         // Solo vere cartelle di build Cargo, non cartelle `target` qualsiasi.
         let is_cargo = dir
@@ -500,14 +508,14 @@ fn scan_rust(home: &Path, progress: &mut impl FnMut(f32, &str)) -> Vec<Item> {
     items
 }
 
-fn cache_item(home: &Path, rel: &str, label: &'static str) -> Option<Item> {
+fn cache_item(home: &Path, rel: &str, label: &str) -> Option<Item> {
     let dir = home.join(rel);
     if !fs::symlink_metadata(&dir).map(|m| m.is_dir()).unwrap_or(false) {
         return None;
     }
     let st = dir_stats(&dir);
     Some(Item {
-        label: t(label).to_string(),
+        label: label.to_string(),
         path: dir.to_string_lossy().to_string(),
         detail: format!("{}: {}", t("Ultima modifica"), fmt_date(st.modified)),
         size: st.bytes,
@@ -520,8 +528,10 @@ fn cache_item(home: &Path, rel: &str, label: &'static str) -> Option<Item> {
 fn scan_node(home: &Path, progress: &mut impl FnMut(f32, &str)) -> Vec<Item> {
     let mut items = Vec::new();
 
-    progress(0.25, t("Ricerca di cartelle node_modules nella home..."));
-    let found = find_named(home, "node_modules", SKIP_NODE, progress);
+    progress(0.63, t("Ricerca di cartelle node_modules nella home..."));
+    let found = find_named(home, "node_modules", SKIP_NODE, &mut |frac, detail| {
+        progress(0.64 + 0.16 * frac, detail);
+    });
     for (dir, st) in found {
         let days = age_days(st.modified);
         let stale = days > 30;
@@ -555,7 +565,7 @@ fn scan_node(home: &Path, progress: &mut impl FnMut(f32, &str)) -> Vec<Item> {
 }
 
 fn scan_python(home: &Path, progress: &mut impl FnMut(f32, &str)) -> Vec<Item> {
-    progress(0.4, t("Analisi delle cache Python..."));
+    progress(0.83, t("Analisi delle cache Python..."));
     let mut items = Vec::new();
     for (rel, label) in [(".cache/pip", t("Cache pip")), (".cache/uv", t("Cache uv"))] {
         if let Some(item) = cache_item(home, rel, label) {
@@ -567,7 +577,14 @@ fn scan_python(home: &Path, progress: &mut impl FnMut(f32, &str)) -> Vec<Item> {
 
 /// Scansione completa: aggiorna la frazione di avanzamento mentre procede.
 pub fn scan_all<F: FnMut(f32, &str)>(mut progress: F) -> Report {
-    progress(0.01, t("Rilevamento degli strumenti installati..."));
+    // Le frazioni arrivano da scanner diversi: mantenerle monotone evita che
+    // la barra comune dell'app torni indietro durante una stessa scansione.
+    let mut last = 0.0f32;
+    let mut report = |frac: f32, detail: &str| {
+        last = last.max(frac.clamp(0.0, 1.0));
+        progress(last, detail);
+    };
+    report(0.01, t("Rilevamento degli strumenti installati..."));
 
     let container_tool = ["docker", "podman"].into_iter().find(|c| has_cmd(c));
     let container_version = container_tool
@@ -583,34 +600,37 @@ pub fn scan_all<F: FnMut(f32, &str)>(mut progress: F) -> Report {
 
     let container_items = match container_tool {
         Some(rt) => {
-            progress(0.04, &format!("{rt}: system df"));
-            scan_container(rt, &mut progress)
+            report(0.04, &format!("{rt}: system df"));
+            scan_container(rt, &mut report)
         }
-        None => Vec::new(),
+        None => {
+            report(0.30, t("Scansione completata"));
+            Vec::new()
+        }
     };
 
-    progress(0.33, t("Scansione degli artefatti Rust..."));
+    report(0.32, t("Scansione degli artefatti Rust..."));
     let rust_items = if cargo_ver.is_empty() {
         Vec::new()
     } else {
-        scan_rust(&home, &mut progress)
+        scan_rust(&home, &mut report)
     };
 
-    progress(0.62, t("Scansione degli artefatti Node.js..."));
+    report(0.62, t("Scansione degli artefatti Node.js..."));
     let node_items = if node_ver.is_empty() {
         Vec::new()
     } else {
-        scan_node(&home, &mut progress)
+        scan_node(&home, &mut report)
     };
 
-    progress(0.82, t("Scansione degli artefatti Python..."));
+    report(0.82, t("Scansione degli artefatti Python..."));
     let py_items = if py_ver.is_empty() {
         Vec::new()
     } else {
-        scan_python(&home, &mut progress)
+        scan_python(&home, &mut report)
     };
 
-    progress(0.95, t("Scansione completata"));
+    report(0.95, t("Scansione completata"));
     Report {
         categories: vec![
             Category {
@@ -663,9 +683,13 @@ pub fn clean_selected<F: FnMut(usize, usize, &str)>(
 
     let total = selected.len();
     let mut summary = CleanSummary { freed: 0, errors: 0, done: 0, messages: Vec::new() };
+    if total == 0 {
+        progress(1, 1, t("Nessun elemento selezionato"));
+        return summary;
+    }
 
     for (idx, (cat, item)) in selected.iter().enumerate() {
-        let label = format!("{}: {}", t(cat.title), item.label);
+        let label = format!("{}: {}", cat.title, item.label);
         progress(idx + 1, total, &label);
 
         let errors = if let Some(cmd) = &item.remove_cmd {
@@ -738,7 +762,7 @@ impl App {
                 t("Pulizia Sviluppo & Container..."),
             );
             let summary = clean_selected(&report, |cur, total, label| {
-                let frac = if total == 0 { 1.0 } else { cur as f32 / total as f32 };
+                let frac = if total == 0 { 1.0 } else { (cur as f32 / total as f32).clamp(0.0, 1.0) };
                 prog.step(cur, total, label);
                 ch.send(Msg::DevProgress { fraction: frac, detail: label.to_string() });
             });
@@ -810,8 +834,8 @@ impl App {
                     let (badge, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
                     ui::icon_badge(ui.painter(), badge, ui::ACCENT, category_glyph(cat.id), 16.0);
                     ui.vertical(|ui| {
-                        ui.label(egui::RichText::new(t(cat.title)).strong().size(17.0));
-                        ui.label(egui::RichText::new(t(cat.subtitle)).size(12.5).color(ui::text_dim()));
+                        ui.label(egui::RichText::new(cat.title).strong().size(17.0));
+                        ui.label(egui::RichText::new(cat.subtitle).size(12.5).color(ui::text_dim()));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if cat.installed {

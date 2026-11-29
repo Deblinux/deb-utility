@@ -102,13 +102,13 @@ fn read_os() -> Vec<(String, String)> {
                 .map(|l| l.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string())
         })
         .unwrap_or_else(|| "n/d".into());
-    v.push(("Distribuzione".into(), pretty));
+    v.push((crate::i18n::t("Distribuzione").into(), pretty));
     if let Some(d) = rd("/etc/debian_version") {
-        v.push(("Versione Debian".into(), d));
+        v.push((crate::i18n::t("Versione Debian").into(), d));
     }
-    v.push(("Kernel".into(), System::kernel_version().unwrap_or_else(|| "n/d".into())));
-    v.push(("Nome host".into(), System::host_name().unwrap_or_else(|| "n/d".into())));
-    v.push(("Architettura".into(), std::env::consts::ARCH.into()));
+    v.push((crate::i18n::t("Kernel").into(), System::kernel_version().unwrap_or_else(|| "n/d".into())));
+    v.push((crate::i18n::t("Nome host").into(), System::host_name().unwrap_or_else(|| "n/d".into())));
+    v.push((crate::i18n::t("Architettura").into(), std::env::consts::ARCH.into()));
     v
 }
 
@@ -123,7 +123,7 @@ fn read_hw() -> Vec<(String, String)> {
         ("Data BIOS", "bios_date"),
     ] {
         if let Some(val) = rd(&format!("/sys/class/dmi/id/{file}")) {
-            v.push((label.to_string(), val));
+            v.push((crate::i18n::t(label).to_string(), val));
         }
     }
     v

@@ -116,7 +116,13 @@ pub fn get_active_fixes(out: &str) -> Vec<CrashFixOption> {
             problem_title: t("Memoria RAM esaurita: il sistema ha chiuso dei programmi"),
             explanation: t("Il kernel ha attivato l'OOM Killer. Ottimizziamo la swappiness e liberiamo la cache."),
             fix_label: t("Ottimizza RAM e Swappiness"),
-            fix_script: "sync; echo 3 > /proc/sys/vm/drop_caches; sysctl -w vm.swappiness=20 && echo 'vm.swappiness=20' > /etc/sysctl.d/99-debutility-oom.conf && echo '✔ Memoria ottimizzata'",
+            fix_script: r#"set -e
+sync
+# Rilascia solo la page cache: non rimuove voci dentry/inode in uso.
+echo 1 > /proc/sys/vm/drop_caches 2>/dev/null || true
+sysctl -w vm.swappiness=20
+printf '%s\n' 'vm.swappiness=20' > /etc/sysctl.d/99-debutility-oom.conf
+echo '✔ Memoria ottimizzata'"#,
             needs_root: true,
         });
     }
@@ -146,7 +152,21 @@ pub fn get_active_fixes(out: &str) -> Vec<CrashFixOption> {
             problem_title: t("Problemi con i pacchetti installati (DPKG/APT bloccato)"),
             explanation: t("Il gestore pacchetti è rimasto bloccato da un'installazione interrotta."),
             fix_label: t("Sblocca e ripara database pacchetti"),
-            fix_script: "if command -v fuser >/dev/null 2>&1 && fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock >/dev/null 2>&1; then echo 'apt/dpkg è in esecuzione: attendi che finisca prima di riparare.'; exit 1; fi; rm -f /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock && dpkg --configure -a && apt-get install -f -y && echo '✔ DPKG riparato'",
+            fix_script: r#"set -e
+if command -v fuser >/dev/null 2>&1; then
+    if fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock >/dev/null 2>&1; then
+        echo 'apt/dpkg è in esecuzione: attendi che finisca prima di riparare.'
+        exit 1
+    fi
+elif command -v pgrep >/dev/null 2>&1 && pgrep -x 'apt|apt-get|dpkg' >/dev/null 2>&1; then
+    echo 'apt/dpkg è in esecuzione: attendi che finisca prima di riparare.'
+    exit 1
+fi
+# I lock non vanno cancellati: verrebbero riaperti da apt/dpkg e si rischia
+# di interferire con un'installazione ancora in corso.
+dpkg --configure -a
+apt-get -f install -y
+echo '✔ DPKG riparato'"#,
             needs_root: true,
         });
     }
@@ -188,13 +208,13 @@ impl App {
             ui::card(ui, |ui| {
                 ui.label(egui::RichText::new(t("Assistente Correzione Crash & Errori")).strong().size(19.0).color(ui::semantic_text(ui::WARN)));
                 ui.label(t("In base agli errori riscontrati nei log, DebUtility può applicare le seguenti correzioni automatiche:"));
-                
+
                 for fix in active_fixes {
                     ui.add_space(3.0);
                     ui.label(egui::RichText::new(format!("• {}", t(fix.problem_title))).strong().size(16.0));
                     ui.label(t(fix.explanation));
                     ui.add_space(2.0);
-                    
+
                     self.run_btn(
                         ui,
                         ctx,

@@ -80,7 +80,7 @@ impl OptimizeReport {
             let icon = match e.status {
                 StepStatus::Done => "✔",
                 StepStatus::Skipped => "⚠",
-                StepStatus::Warning => "⚠",
+                StepStatus::Warning => "!",
             };
             if e.detail.is_empty() {
                 lines.push(format!("{icon} {}", t(e.title)));
@@ -113,18 +113,28 @@ fn any_browser_running() -> bool {
 }
 
 fn remove_dir_children(path: &Path) -> usize {
+    let rd = match std::fs::read_dir(path) {
+        Ok(rd) => rd,
+        // Cartella non presente: non c'è nulla da pulire, non è un errore.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return 0,
+        Err(_) => return 1,
+    };
     let mut errors = 0;
-    if let Ok(rd) = std::fs::read_dir(path) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            let res = match p.symlink_metadata() {
-                Ok(md) if md.is_dir() => std::fs::remove_dir_all(&p),
-                Ok(_) => std::fs::remove_file(&p),
-                Err(e) => Err(e),
-            };
-            if res.is_err() {
+    for entry in rd {
+        let p = match entry {
+            Ok(entry) => entry.path(),
+            Err(_) => {
                 errors += 1;
+                continue;
             }
+        };
+        let res = match p.symlink_metadata() {
+            Ok(md) if md.is_dir() => std::fs::remove_dir_all(&p),
+            Ok(_) => std::fs::remove_file(&p),
+            Err(e) => Err(e),
+        };
+        if res.is_err() {
+            errors += 1;
         }
     }
     errors
@@ -210,12 +220,15 @@ pub fn run_safe_optimize_report_with<F: FnMut(usize, usize, &str)>(
     let thumbs_before = cleaner::size(Kind::Thumbnails).unwrap_or(0);
 
     on_progress(1, 6, t("Riparazione pacchetti e dipendenze..."));
+    // Ogni esito viene acquisito separatamente: un passaggio fallito non deve
+    // essere mascherato dal successo dell'ultimo comando della catena.
     let sys_script = "\
-DEBIAN_FRONTEND=noninteractive dpkg --configure -a; \
-apt-get install -f -y; \
-apt-get clean; \
-apt-get -y autoclean; \
-find /var/log -type f \\( -name '*.gz' -o -name '*.old' -o -regex '.*\\.[0-9]+' \\) -delete";
+DEBIAN_FRONTEND=noninteractive dpkg --configure -a; S1=$?; \
+apt-get install -f -y; S2=$?; \
+apt-get clean; S3=$?; \
+apt-get -y autoclean; S4=$?; \
+find /var/log -type f \\( -name '*.gz' -o -name '*.old' -o -regex '.*\\.[0-9]+' \\) -delete; S5=$?; \
+[ $S1 -eq 0 ] && [ $S2 -eq 0 ] && [ $S3 -eq 0 ] && [ $S4 -eq 0 ] && [ $S5 -eq 0 ]";
 
     let (sys_ok, sys_out) = run_shell(sys_script, true);
     let summary = tail(sys_out.trim(), 4).replace('\n', " | ");
@@ -223,7 +236,7 @@ find /var/log -type f \\( -name '*.gz' -o -name '*.old' -o -regex '.*\\.[0-9]+' 
     if sys_ok {
         report.entries.push(StepResult {
             status: StepStatus::Done,
-            title: "Riparazione pacchetti e dipendenze",
+            title: t("Riparazione pacchetti e dipendenze"),
             detail: if summary.is_empty() {
                 t("Operazioni di sistema completate.").to_string()
             } else {
@@ -234,7 +247,7 @@ find /var/log -type f \\( -name '*.gz' -o -name '*.old' -o -regex '.*\\.[0-9]+' 
     } else {
         report.entries.push(StepResult {
             status: StepStatus::Warning,
-            title: "Riparazione pacchetti e dipendenze",
+            title: t("Riparazione pacchetti e dipendenze"),
             detail: if summary.is_empty() {
                 t("Servono verifiche manuali.").to_string()
             } else {
@@ -253,15 +266,27 @@ find /var/log -type f \\( -name '*.gz' -o -name '*.old' -o -regex '.*\\.[0-9]+' 
 
     report.entries.push(StepResult {
         status: if sys_ok { StepStatus::Done } else { StepStatus::Warning },
-        title: "Cache pacchetti APT",
-        detail: tf("Liberati {}", &[&cleaner::fmt_bytes(apt_freed)]),
+        title: t("Cache pacchetti APT"),
+        detail: {
+            let mut det = tf("Liberati {}", &[&cleaner::fmt_bytes(apt_freed)]);
+            if !sys_ok {
+                det.push_str(&format!(" · {}", t("Servono verifiche manuali.")));
+            }
+            det
+        },
         freed_bytes: Some(apt_freed),
     });
 
     report.entries.push(StepResult {
         status: if sys_ok { StepStatus::Done } else { StepStatus::Warning },
-        title: "Log obsoleti in /var/log",
-        detail: tf("Liberati {}", &[&cleaner::fmt_bytes(logs_freed)]),
+        title: t("Log obsoleti in /var/log"),
+        detail: {
+            let mut det = tf("Liberati {}", &[&cleaner::fmt_bytes(logs_freed)]);
+            if !sys_ok {
+                det.push_str(&format!(" · {}", t("Servono verifiche manuali.")));
+            }
+            det
+        },
         freed_bytes: Some(logs_freed),
     });
 
@@ -269,7 +294,7 @@ find /var/log -type f \\( -name '*.gz' -o -name '*.old' -o -regex '.*\\.[0-9]+' 
     if browser_open {
         report.entries.push(StepResult {
             status: StepStatus::Skipped,
-            title: "Cache dei browser",
+            title: t("Cache dei browser"),
             detail: t("Saltato ora perché un browser è aperto").to_string(),
             freed_bytes: None,
         });
@@ -287,7 +312,7 @@ find /var/log -type f \\( -name '*.gz' -o -name '*.old' -o -regex '.*\\.[0-9]+' 
         }
         report.entries.push(StepResult {
             status: if errs == 0 { StepStatus::Done } else { StepStatus::Warning },
-            title: "Cache dei browser",
+            title: t("Cache dei browser"),
             detail: det,
             freed_bytes: Some(freed),
         });
@@ -304,7 +329,7 @@ find /var/log -type f \\( -name '*.gz' -o -name '*.old' -o -regex '.*\\.[0-9]+' 
     }
     report.entries.push(StepResult {
         status: if thumb_errs == 0 { StepStatus::Done } else { StepStatus::Warning },
-        title: "Miniature (Thumbnails)",
+        title: t("Miniature (Thumbnails)"),
         detail: thumb_det,
         freed_bytes: Some(thumb_freed),
     });
@@ -313,19 +338,22 @@ find /var/log -type f \\( -name '*.gz' -o -name '*.old' -o -regex '.*\\.[0-9]+' 
     if browser_open {
         report.entries.push(StepResult {
             status: StepStatus::Skipped,
-            title: "Compattazione database SQLite",
+            title: t("Compattazione database SQLite"),
             detail: t("Saltato ora perché un browser è aperto").to_string(),
             freed_bytes: None,
         });
     } else {
         let db_lines = cleaner::optimize_browser_databases();
-        let missing_sqlite = db_lines
-            .iter()
-            .any(|l| l.to_lowercase().contains("sqlite3") && l.to_lowercase().contains("non trovato"));
+        let missing_sqlite = db_lines.iter().any(|l| {
+            let low = l.to_lowercase();
+            low.contains("sqlite3")
+                && (low.contains("non trovato") || low.contains("not found"))
+        });
+        let failed = db_lines.iter().any(|l| l.trim_start().starts_with("✘"));
         if missing_sqlite {
             report.entries.push(StepResult {
                 status: StepStatus::Skipped,
-                title: "Compattazione database SQLite",
+                title: t("Compattazione database SQLite"),
                 detail: t("Comando 'sqlite3' non trovato sul sistema.").to_string(),
                 freed_bytes: None,
             });
@@ -336,8 +364,8 @@ find /var/log -type f \\( -name '*.gz' -o -name '*.old' -o -regex '.*\\.[0-9]+' 
                 db_lines.join(" | ")
             };
             report.entries.push(StepResult {
-                status: StepStatus::Done,
-                title: "Compattazione database SQLite",
+                status: if failed { StepStatus::Warning } else { StepStatus::Done },
+                title: t("Compattazione database SQLite"),
                 detail: det,
                 freed_bytes: None,
             });

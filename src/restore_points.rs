@@ -88,26 +88,96 @@ pub fn is_removable(path: &Path) -> bool {
     })
 }
 
-/// Legge un campo stringa semplice da `info.json` di Timeshift.
+/// Legge un campo stringa da `info.json` di Timeshift, decodificando gli escape JSON.
 fn info_field(dir: &Path, key: &str) -> String {
     let text = match fs::read_to_string(dir.join("info.json")) {
-        Ok(t) => t,
+        Ok(text) => text,
         Err(_) => return String::new(),
     };
     let needle = format!("\"{key}\"");
-    let Some(pos) = text.find(&needle) else {
-        return String::new();
-    };
-    let Some(colon) = text[pos + needle.len()..].find(':') else {
-        return String::new();
-    };
-    let rest = text[pos + needle.len() + colon + 1..].trim_start();
-    let Some(body) = rest.strip_prefix('"') else {
-        return String::new();
-    };
-    body.find('"')
-        .map(|end| body[..end].to_string())
-        .unwrap_or_default()
+    for (pos, _) in text.match_indices(&needle) {
+        // La chiave deve essere un campo dell'oggetto: un nome uguale dentro
+        // il valore escaped di un'altra stringa non deve essere scambiato per
+        // la chiave cercata.
+        if text[..pos]
+            .chars()
+            .rev()
+            .find(|c| !c.is_whitespace())
+            .is_some_and(|c| c != '{' && c != ',')
+        {
+            continue;
+        }
+        let Some(colon) = text[pos + needle.len()..].find(':') else {
+            continue;
+        };
+        let rest = text[pos + needle.len() + colon + 1..].trim_start();
+        let Some(body) = rest.strip_prefix('"') else {
+            continue;
+        };
+        return decode_json_string(body);
+    }
+    String::new()
+}
+
+/// Decodifica il corpo di una stringa JSON (senza la virgolette di apertura).
+fn decode_json_string(body: &str) -> String {
+    let mut out = String::new();
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return out,
+            '\\' => match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('/') => out.push('/'),
+                Some('b') => out.push('\u{0008}'),
+                Some('f') => out.push('\u{000c}'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('u') => {
+                    let Some(code) = read_hex4(&mut chars) else { break };
+                    let decoded = if (0xD800..=0xDBFF).contains(&code) {
+                        // Coppia surrogata UTF-16: serve il codice basso successivo.
+                        let mut look = chars.clone();
+                        let low = if look.next() == Some('\\') && look.next() == Some('u') {
+                            read_hex4(&mut look).filter(|v| (0xDC00..=0xDFFF).contains(v))
+                        } else {
+                            None
+                        };
+                        match low {
+                            Some(low) => {
+                                chars = look;
+                                0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+                            }
+                            None => 0xFFFD,
+                        }
+                    } else if (0xDC00..=0xDFFF).contains(&code) {
+                        0xFFFD
+                    } else {
+                        code
+                    };
+                    out.push(char::from_u32(decoded).unwrap_or('\u{FFFD}'));
+                }
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => break,
+            },
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Legge quattro cifre esadecimali dopo un escape `\\u`.
+fn read_hex4(chars: &mut std::str::Chars<'_>) -> Option<u32> {
+    let mut value = 0u32;
+    for _ in 0..4 {
+        value = value * 16 + chars.next()?.to_digit(16)?;
+    }
+    Some(value)
 }
 
 /// Dimensione di una cartella snapshot; i symlink non vengono seguiti.
@@ -190,9 +260,9 @@ fn parse_timeshift_line(line: &str) -> Option<Point> {
     let id = tokens
         .iter()
         .copied()
-        .find(|t| snapshot_name(t))
-        .or_else(|| tokens.get(2).copied().filter(|t| valid_id(t)))
-        .or_else(|| tokens.first().copied().filter(|t| valid_id(t)))?
+        .find(|token| snapshot_name(token))
+        .or_else(|| tokens.get(2).copied().filter(|token| valid_id(token)))
+        .or_else(|| tokens.first().copied().filter(|token| valid_id(token)))?
         .to_string();
 
     let after = tokens
@@ -203,7 +273,7 @@ fn parse_timeshift_line(line: &str) -> Option<Point> {
     let tags = after
         .first()
         .copied()
-        .filter(|t| !t.is_empty() && t.chars().all(|c| "OHDWBMT,".contains(c)))
+        .filter(|token| !token.is_empty() && token.chars().all(|c| "OHDWBMT,".contains(c)))
         .unwrap_or("");
     let description = after
         .iter()

@@ -5,6 +5,9 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+/// Messaggio di esito mostrato dopo un salvataggio andato a buon fine.
+const SAVE_OK_MSG: &str = "File salvato correttamente (copia precedente in .bak).";
+
 pub struct SystemFileEditor {
     pub selected_path: String,
     pub content: String,
@@ -127,7 +130,7 @@ trap - EXIT"#;
         let _ = fs::remove_file(&tmp_path);
 
         match res {
-            Ok(o) if o.status.success() => Ok(t("File salvato correttamente (copia precedente in .bak).").to_string()),
+            Ok(o) if o.status.success() => Ok(t(SAVE_OK_MSG).to_string()),
             Ok(o) => {
                 let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
                 if err.is_empty() {
@@ -148,9 +151,14 @@ trap - EXIT"#;
         ctx: egui::Context,
     ) {
         std::thread::spawn(move || {
-            let mut editor = Self::new();
-            editor.selected_path = path.clone();
-            editor.content = content;
+            // Stato esplicito e pulito: il thread non eredita `status_msg` o
+            // `saving` dell'editor principale, che restano di competenza UI.
+            let mut editor = Self {
+                selected_path: path.clone(),
+                content,
+                status_msg: String::new(),
+                saving: false,
+            };
             let res = editor.save_file(&path);
             let _ = tx.send(crate::Msg::SystemEditorSaved(res));
             ctx.request_repaint();

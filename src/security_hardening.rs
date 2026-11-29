@@ -13,7 +13,7 @@ impl App {
         });
 
         ui.add_space(3.0);
-        
+
         // 1. Blocco Hardening Kernel & Rete
         ui::card(ui, |ui| {
             ui::section_text(ui, "▣", t("🔐 Hardening Kernel & Parametri di Rete (Sysctl)"), "");
@@ -78,15 +78,15 @@ sysctl -n net.ipv4.tcp_syncookies net.ipv4.conf.all.rp_filter fs.protected_symli
             let audit_script = r#"
             set -e
             echo "▶ Controllo permessi file critici (/etc/passwd, /etc/shadow, /etc/sudoers)..."
-            
+
             PASSWD_PERM=$(stat -c %a /etc/passwd)
             SHADOW_PERM=$(stat -c %a /etc/shadow)
             SUDOERS_PERM=$(stat -c %a /etc/sudoers)
-            
+
             echo "• /etc/passwd permessi: $PASSWD_PERM (Consigliato: 644)"
             echo "• /etc/shadow permessi: $SHADOW_PERM (Consigliato: 640 o 000)"
             echo "• /etc/sudoers permessi: $SUDOERS_PERM (Consigliato: 440)"
-            
+
             # Correzione automatica sicura: /etc/shadow veniva solo controllato.
             [ "$PASSWD_PERM" = "644" ] || chmod 644 /etc/passwd
             [ "$SUDOERS_PERM" = "440" ] || chmod 440 /etc/sudoers
@@ -102,7 +102,7 @@ sysctl -n net.ipv4.tcp_syncookies net.ipv4.conf.all.rp_filter fs.protected_symli
                 "hardening",
                 audit_script,
                 true,
-                None,
+                Some(t("Vuoi applicare questa correzione automatica al sistema?")),
             );
         });
 

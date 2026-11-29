@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 const TUTTI: &str = "Tutti";
 const NASCOSTI: &str = "Nascosti";
@@ -335,6 +336,21 @@ fn menu_matches(item: &MenuItemCustom, selected: &str) -> bool {
     false
 }
 
+/// Ambiente desktop corrente, rilevato una sola volta: `ui_menu_editor`
+/// verrebbe altrimenti letto tre variabili d'ambiente a ogni frame.
+fn current_desktop_env() -> &'static str {
+    static ENV: OnceLock<String> = OnceLock::new();
+    ENV.get_or_init(|| {
+        for key in ["XDG_CURRENT_DESKTOP", "DESKTOP_SESSION", "XDG_SESSION_DESKTOP"] {
+            let value = std::env::var(key).unwrap_or_default().to_uppercase();
+            if !value.is_empty() {
+                return value;
+            }
+        }
+        String::new()
+    })
+}
+
 fn env_contains(value: &str) -> bool {
     ["XDG_CURRENT_DESKTOP", "DESKTOP_SESSION", "XDG_SESSION_DESKTOP"]
         .iter()
@@ -555,11 +571,20 @@ fn write_visibility(item: &MenuItemCustom, show: bool) -> Result<(), String> {
 }
 
 impl App {
+    /// Stato mostrato nella scheda: i messaggi di errore finiscono anche nel
+    /// log generale, così non restano visibili solo finché la scheda è aperta.
+    fn set_status(&mut self, key: &'static str, message: String) {
+        if message.starts_with('✘') {
+            self.log.push_str(&message);
+            if !message.ends_with('\n') {
+                self.log.push('\n');
+            }
+        }
+        self.out.insert(key, message);
+    }
+
     pub(crate) fn ui_menu_editor(&mut self, ui: &mut egui::Ui) {
-        let de = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_uppercase();
-        let wm = std::env::var("DESKTOP_SESSION").unwrap_or_default().to_uppercase();
-        let sess = std::env::var("XDG_SESSION_DESKTOP").unwrap_or_default().to_uppercase();
-        let current_env = if !de.is_empty() { de } else if !wm.is_empty() { wm } else { sess };
+        let current_env = current_desktop_env();
 
         crate::ui::title(ui, t("Editor Menu Applicazioni e Window Manager"));
         crate::ui::card(ui, |ui| {
@@ -572,7 +597,7 @@ impl App {
                 egui::RichText::new(format!(
                     "{}: {}",
                     t("Ambiente rilevato"),
-                    if current_env.is_empty() { t("Generico") } else { current_env.as_str() }
+                    if current_env.is_empty() { t("Generico") } else { current_env }
                 ))
                 .strong()
                 .color(crate::ui::accent_text())
@@ -600,9 +625,14 @@ impl App {
             })
             // ID stabile: dopo una modifica la lista viene ricaricata e gli
             // indici dello snapshot non sarebbero più affidabili.
-            .map(|(i, _)| entries[i].desktop_id.clone())
+            .map(|(_, item)| item.desktop_id.clone())
             .collect();
         let hidden_count = entries.iter().filter(|i| !i.is_visible()).count();
+        // Indice locale: evita una ricerca lineare per ogni riga della tabella.
+        let by_id: HashMap<&str, &MenuItemCustom> = entries
+            .iter()
+            .map(|i| (i.desktop_id.as_str(), i))
+            .collect();
         let status = self.out.get("menu_editor").cloned().unwrap_or_default();
 
         crate::ui::card(ui, |ui| {
@@ -783,7 +813,7 @@ impl App {
                                             ui.end_row();
 
                                             for id in &filtered {
-                                                let Some(item) = entries.iter().find(|i| i.desktop_id == *id).cloned() else {
+                                                let Some(item) = by_id.get(id.as_str()) else {
                                                     continue;
                                                 };
                                                 let mut show = item.is_visible();
@@ -812,7 +842,7 @@ impl App {
                                                     )
                                                     .clicked();
                                                     if clicked {
-                                                        self.load_entry_into_form(&item);
+                                                        self.load_entry_into_form(item);
                                                     }
                                                     let _ = ellipsis_label(
                                                         ui,
@@ -885,7 +915,7 @@ impl App {
                                                 ui.horizontal(|ui| {
                                                     ui.set_width(actions_w);
                                                     if ui.small_button("✏").on_hover_text(t("✏ Modifica")).clicked() {
-                                                        self.load_entry_into_form(&item);
+                                                        self.load_entry_into_form(item);
                                                     }
                                                     if ui.small_button("🗑").on_hover_text(t("🗑 Rimuovi")).clicked() {
                                                         self.remove_custom_desktop_entry_by_id(&item.desktop_id);
@@ -1076,9 +1106,9 @@ impl App {
         );
         let (ok, out) = crate::util::run_shell(&script, false);
         if ok {
-            self.out.insert("menu_backup".into(), tf("✔ Backup salvato con successo in: {}", &[&backup_path]));
+            self.set_status("menu_backup", tf("✔ Backup salvato con successo in: {}", &[&backup_path]));
         } else {
-            self.out.insert("menu_backup".into(), tf("✘ Errore durante la creazione del backup: {}", &[&crate::util::tail(out.trim(), 2)]));
+            self.set_status("menu_backup", tf("✘ Errore durante la creazione del backup: {}", &[&crate::util::tail(out.trim(), 2)]));
         }
     }
 
@@ -1094,7 +1124,7 @@ impl App {
         } else if Path::new(&legacy_path).exists() {
             legacy_path
         } else {
-            self.out.insert("menu_backup".into(), tf("✘ File di backup non trovato in: {}", &[&backup_path]));
+            self.set_status("menu_backup", tf("✘ File di backup non trovato in: {}", &[&backup_path]));
             return;
         };
 
@@ -1105,8 +1135,8 @@ impl App {
         let members = match Self::tar_members(Path::new(&chosen)) {
             Ok(m) => m,
             Err(e) => {
-                self.out.insert(
-                    "menu_backup".into(),
+                self.set_status(
+                    "menu_backup",
                     tf("✘ Errore durante il ripristino del backup: {}", &[&e]),
                 );
                 return;
@@ -1116,8 +1146,8 @@ impl App {
             .iter()
             .find(|e| !Self::allowed_tar_entry(e, &allowed))
         {
-            self.out.insert(
-                "menu_backup".into(),
+            self.set_status(
+                "menu_backup",
                 tf("✘ Errore durante il ripristino del backup: {}", &[&tf("Archivio non valido: {}", &[&bad])]),
             );
             return;
@@ -1129,10 +1159,10 @@ impl App {
         );
         let (ok, out) = crate::util::run_shell(&script, false);
         if ok {
-            self.out.insert("menu_backup".into(), t("✔ Backup ripristinato con successo!").to_string());
+            self.set_status("menu_backup", t("✔ Backup ripristinato con successo!").to_string());
             self.refresh_after_change();
         } else {
-            self.out.insert("menu_backup".into(), tf("✘ Errore durante il ripristino del backup: {}", &[&crate::util::tail(out.trim(), 2)]));
+            self.set_status("menu_backup", tf("✘ Errore durante il ripristino del backup: {}", &[&crate::util::tail(out.trim(), 2)]));
         }
     }
 
@@ -1249,7 +1279,7 @@ impl App {
             None => return,
         };
         if let Err(err) = write_visibility(&item, show) {
-            self.out.insert("menu_editor".into(), err);
+            self.set_status("menu_editor", err);
             return;
         }
         self.refresh_after_change();
@@ -1258,7 +1288,7 @@ impl App {
         } else {
             tf("✔ Voce «{}» nascosta su tutti i menu del desktop.", &[&item.name])
         };
-        self.out.insert("menu_editor".into(), message);
+        self.set_status("menu_editor", message);
     }
 
     fn add_custom_desktop_entry(&mut self) {
@@ -1267,8 +1297,8 @@ impl App {
         let icon = self.new_menu_icon.trim().to_string();
         let category = self.new_menu_category.trim().to_string();
         if name.is_empty() || exec.is_empty() {
-            self.out.insert(
-                "menu_editor".into(),
+            self.set_status(
+                "menu_editor",
                 t("✘ Inserire nome e comando per creare una voce.").to_string(),
             );
             return;
@@ -1276,16 +1306,16 @@ impl App {
         let apps_dir = match local_apps_dir() {
             Some(d) => d,
             None => {
-                self.out.insert(
-                    "menu_editor".into(),
+                self.set_status(
+                    "menu_editor",
                     t("✘ Nessuna cartella utente disponibile per i lanciatori.").to_string(),
                 );
                 return;
             }
         };
         if let Err(e) = fs::create_dir_all(&apps_dir) {
-            self.out.insert(
-                "menu_editor".into(),
+            self.set_status(
+                "menu_editor",
                 tf("✘ Impossibile aggiornare la voce: {}", &[&e]),
             );
             return;
@@ -1320,8 +1350,8 @@ impl App {
         // non deve lasciare la voce nascosta dopo «Salva».
         content = with_visibility(&content, true);
         if let Err(e) = fs::write(&local, content) {
-            self.out.insert(
-                "menu_editor".into(),
+            self.set_status(
+                "menu_editor",
                 tf("✘ Impossibile aggiornare la voce: {}", &[&e]),
             );
             return;
@@ -1329,8 +1359,8 @@ impl App {
 
         self.clear_menu_form();
         self.refresh_after_change();
-        self.out.insert(
-            "menu_editor".into(),
+        self.set_status(
+            "menu_editor",
             tf("✔ Voce «{}» salvata e menu aggiornati.", &[&name]),
         );
     }
@@ -1365,6 +1395,6 @@ impl App {
             self.clear_menu_form();
         }
         self.refresh_after_change();
-        self.out.insert("menu_editor".into(), message);
+        self.set_status("menu_editor", message);
     }
 }

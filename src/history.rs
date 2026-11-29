@@ -91,6 +91,15 @@ fn parse_package_list(s: &str) -> Vec<String> {
 }
 
 /// Genera il comando shell per annullare (rollback) una transazione APT.
+///
+/// Restituisce `None` quando il log non contiene dati utilizzabili: nessun
+/// pacchetto installato/aggiornato/rimosso con nome e versione validi.
+/// Il comando è costruito solo dal testo del log: non verifica che i pacchetti
+/// o le versioni precedenti siano ancora disponibili nei repository. Se non
+/// lo sono, `apt-get install` fallisce e, poiché i comandi sono uniti da `&&`,
+/// la sequenza si interrompe. I pacchetti rimossi vengono reinstallati alla
+/// versione attualmente disponibile, non a quella originale (il log non la
+/// riporta): va quindi controllato prima di eseguire il rollback.
 pub fn build_rollback_command(tx: &AptTransaction) -> Option<String> {
     let mut to_remove = Vec::new();
     let mut to_install = Vec::new();
@@ -108,10 +117,22 @@ pub fn build_rollback_command(tx: &AptTransaction) -> Option<String> {
             .collect()
     };
 
+    // Scarta voci malformate del log invece di generare comandi inutilizzabili.
+    let valid_pkg = |pkg: &str| -> bool {
+        let mut chars = pkg.chars();
+        matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.' | ':'))
+    };
+    let valid_ver = |ver: &str| -> bool {
+        let mut chars = ver.chars();
+        matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '~' | '-' | ':'))
+    };
+
     // 1. Pacchetti installati in questa transazione -> vanno rimossi
     for item in &tx.installed {
         let pkg = parse_name(item);
-        if !pkg.is_empty() {
+        if valid_pkg(&pkg) {
             to_remove.push(pkg);
         }
     }
@@ -124,7 +145,7 @@ pub fn build_rollback_command(tx: &AptTransaction) -> Option<String> {
                 let versions = &item[start + 1..end];
                 if let Some(old_ver) = versions.split(',').next() {
                     let old_ver = old_ver.trim();
-                    if !pkg.is_empty() && !old_ver.is_empty() {
+                    if valid_pkg(&pkg) && valid_ver(old_ver) {
                         to_install.push(format!("{pkg}={old_ver}"));
                     }
                 }
@@ -135,7 +156,7 @@ pub fn build_rollback_command(tx: &AptTransaction) -> Option<String> {
     // 3. Pacchetti rimossi -> vanno reinstallati
     for item in &tx.removed {
         let pkg = parse_name(item);
-        if !pkg.is_empty() {
+        if valid_pkg(&pkg) {
             // Proviamo a reinstallare il pacchetto (apt pescherà la versione disponibile nei repo)
             to_install.push(pkg);
         }

@@ -2,6 +2,7 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub fn uid() -> u32 {
     std::fs::read_to_string("/proc/self/status")
@@ -21,19 +22,25 @@ pub fn is_root() -> bool {
     uid() == 0
 }
 
+/// Costruisce il comando di sistema condiviso da `run_shell` e `run_stream`:
+/// ambiente non interattivo e, se richiesto, elevazione tramite pkexec.
+fn system_command(script: &str, privileged: bool) -> Command {
+    let full = format!("export DEBIAN_FRONTEND=noninteractive LC_ALL=C; {script}");
+    if privileged && !is_root() {
+        let mut cmd = Command::new("pkexec");
+        cmd.args(["sh", "-c", &full]);
+        cmd
+    } else {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &full]);
+        cmd
+    }
+}
+
 /// Esegue uno script di shell. Se `privileged` e non siamo root usa pkexec
 /// (finestra grafica di richiesta password).
 pub fn run_shell(script: &str, privileged: bool) -> (bool, String) {
-    let full = format!("export DEBIAN_FRONTEND=noninteractive LC_ALL=C; {script}");
-    let mut cmd = if privileged && !is_root() {
-        let mut c = Command::new("pkexec");
-        c.args(["sh", "-c", &full]);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", &full]);
-        c
-    };
+    let mut cmd = system_command(script, privileged);
     match cmd.output() {
         Ok(o) => {
             let mut t = String::from_utf8_lossy(&o.stdout).to_string();
@@ -183,16 +190,9 @@ pub fn pick_paths(dirs: bool) -> Option<Vec<String>> {
 pub fn run_stream(script: &str, privileged: bool, mut emit: impl FnMut(&str, bool)) -> bool {
     use std::io::Read;
     use std::process::Stdio;
-    let full = format!("export DEBIAN_FRONTEND=noninteractive LC_ALL=C; exec 2>&1; {script}");
-    let mut cmd = if privileged && !is_root() {
-        let mut c = Command::new("pkexec");
-        c.args(["sh", "-c", &full]);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", &full]);
-        c
-    };
+    // `exec 2>&1` manda stderr sullo stesso pipe di stdout: il resto della
+    // costruzione del comando è identica a `run_shell`.
+    let mut cmd = system_command(&format!("exec 2>&1; {script}"), privileged);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -241,6 +241,9 @@ pub fn run_stream(script: &str, privileged: bool, mut emit: impl FnMut(&str, boo
     }
     if !cur.is_empty() {
         emit(&String::from_utf8_lossy(&cur), true);
+    } else if let Some(p) = last_partial.take() {
+        // Output terminato con `\r`: committiamo anche l'ultima riga parziale.
+        emit(&p, true);
     }
     child.wait().map(|s| s.success()).unwrap_or(false)
 }
@@ -354,6 +357,9 @@ pub fn create_backup(path: &Path) -> Result<PathBuf, String> {
     Ok(backup)
 }
 
+/// Contatore per distinguere più scritture avviate nello stesso istante.
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// Scrive un file in modo atomico (scrittura temporanea + rename).
 pub fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
@@ -363,7 +369,11 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = dir.join(format!(".debutility-{}-{stamp}.tmp", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(
+        ".debutility-{}-{stamp}-{seq}.tmp",
+        std::process::id()
+    ));
     // create_new evita di seguire un link simbolico preesistente; mode(0o600)
     // impedisce che un file di stato privato diventi leggibile da tutti dopo
     // la rename.
@@ -467,4 +477,91 @@ pub fn systemd_arg(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_test_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("debutility-util-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("cartella di test creabile");
+        dir
+    }
+
+    fn leftover_temps(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .expect("cartella di test leggibile")
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".tmp")))
+            .collect()
+    }
+
+    #[test]
+    fn write_atomic_sostituisce_il_file_senza_lasciare_temporanei() {
+        let dir = temp_test_dir();
+        let path = dir.join("stato.json");
+
+        write_atomic(&path, "primo").expect("prima scrittura");
+        assert_eq!(std::fs::read_to_string(&path).expect("file scritto"), "primo");
+        write_atomic(&path, "secondo").expect("seconda scrittura");
+        assert_eq!(std::fs::read_to_string(&path).expect("file aggiornato"), "secondo");
+        assert!(leftover_temps(&dir).is_empty(), "nessun .tmp dopo la rename");
+
+        std::fs::remove_dir_all(&dir).expect("pulizia cartella di test");
+    }
+
+    #[test]
+    fn write_atomic_ripulisce_il_temporaneo_se_la_rename_fallisce() {
+        let dir = temp_test_dir();
+        let target = dir.join("destinazione");
+        std::fs::create_dir(&target).expect("directory di destinazione");
+
+        assert!(write_atomic(&target, "contenuto").is_err());
+        assert!(leftover_temps(&dir).is_empty(), "nessun .tmp dopo l'errore");
+
+        std::fs::remove_dir_all(&dir).expect("pulizia cartella di test");
+    }
+
+    #[test]
+    fn run_stream_separa_righe_parziali_e_definitive() {
+        let mut events = Vec::new();
+        let ok = run_stream(
+            "printf 'prima\\n'; printf 'avanzamento\\r'; printf 'fatto\\n'",
+            false,
+            |line, commit| events.push((line.to_string(), commit)),
+        );
+
+        assert!(ok, "script con successo");
+        assert!(events.iter().any(|(l, c)| l == "prima" && *c));
+        assert!(events.iter().any(|(l, c)| l == "fatto" && *c));
+        assert!(events.iter().any(|(l, c)| l == "avanzamento" && !*c));
+    }
+
+    #[test]
+    fn run_stream_committa_anche_la_parziale_finale() {
+        let mut events = Vec::new();
+        let ok = run_stream("printf 'finale\\r'", false, |line, commit| {
+            events.push((line.to_string(), commit));
+        });
+
+        assert!(ok, "script con successo");
+        assert!(events.iter().any(|(l, c)| l == "finale" && *c));
+    }
+
+    #[test]
+    fn run_stream_riporta_il_fallimento_dello_script() {
+        assert!(!run_stream("exit 3", false, |_, _| {}));
+    }
+
+    #[test]
+    fn helper_di_sistema_esporta_ambiente_noninterattivo() {
+        let script = "test \"$DEBIAN_FRONTEND\" = noninteractive && test \"$LC_ALL\" = C";
+        assert!(system_command(script, false)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false));
+    }
 }

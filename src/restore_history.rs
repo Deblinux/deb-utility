@@ -408,14 +408,14 @@ fn scan_fs(roots: &Roots<'_>) -> (Vec<Entry>, bool) {
     let mut restricted = false;
 
     for root in roots.apt {
-        let Ok(dirs) = fs::read_dir(*root) else {
-            if matches!(
-                fs::read_dir(*root).err().map(|e| e.kind()),
-                Some(ErrorKind::PermissionDenied)
-            ) {
-                restricted = true;
+        let dirs = match fs::read_dir(*root) {
+            Ok(dirs) => dirs,
+            Err(e) => {
+                if e.kind() == ErrorKind::PermissionDenied {
+                    restricted = true;
+                }
+                continue;
             }
-            continue;
         };
         for dir in dirs.flatten() {
             let dir_path = dir.path();
@@ -753,7 +753,10 @@ impl App {
             });
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.button(t("Aggiorna elenco")).clicked() {
+                if ui
+                    .add_enabled(self.action_enabled(), egui::Button::new(t("Aggiorna elenco")))
+                    .clicked()
+                {
                     self.restore_history_msg = None;
                     self.refresh_restore_history(ctx, false);
                 }
@@ -853,6 +856,8 @@ impl App {
                 ui::SortDir::Asc => ord,
                 ui::SortDir::Desc => ord.reverse(),
             }
+            // Le voci con la stessa chiave restano in un ordine stabile.
+            .then_with(|| a.id.cmp(&b.id))
         });
 
         ui::filter_bar(ui, &mut self.restore_history_filter, rows.len(), total);

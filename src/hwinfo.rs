@@ -167,13 +167,52 @@ fn collect_monitors() -> Option<Section> {
 fn collect_gpus(devs: &[PciDev]) -> Vec<Section> {
     let mut out = Vec::new();
     let nvsmi = if has("nvidia-smi") {
-        sh("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null")
+        sh("nvidia-smi --query-gpu=pci.bus_id,name,memory.total,driver_version --format=csv,noheader 2>/dev/null")
     } else {
         String::new()
     };
     let have_gl = has("glxinfo");
     let gl = if have_gl { sh("glxinfo -B 2>/dev/null") } else { String::new() };
     let gl_val = |key: &str| gl.lines().find_map(|l| l.trim().strip_prefix(key).map(|v| v.trim().to_string()));
+
+    // nvidia-smi usa il bus completo (es. 00000000:01:00.0), lspci può omettere
+    // il dominio (01:00.0): confronta sempre le ultime due componenti.
+    let bus_tail = |s: &str| -> String {
+        let parts: Vec<&str> = s.trim().split(':').collect();
+        if parts.len() >= 2 {
+            format!("{}:{}", parts[parts.len() - 2], parts[parts.len() - 1])
+        } else {
+            s.trim().to_string()
+        }
+    };
+    let nv_rows: Vec<Vec<String>> = nvsmi
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.split(',').map(|v| v.trim().to_string()).collect())
+        .collect();
+
+    // Cerca mem_info_vram_total senza dare per scontato il dominio 0000:.
+    let vram_bytes = |slot: &str| -> Option<u64> {
+        let slot = slot.trim();
+        let base = "/sys/bus/pci/devices";
+        let mut candidates: Vec<String> = Vec::new();
+        if slot.split(':').count() >= 3 {
+            candidates.push(slot.to_string());
+        } else {
+            candidates.push(format!("0000:{slot}"));
+            if let Ok(entries) = fs::read_dir(base) {
+                for e in entries.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if name.ends_with(&format!(":{slot}")) || name == slot {
+                        candidates.push(name);
+                    }
+                }
+            }
+        }
+        candidates
+            .into_iter()
+            .find_map(|id| read_u64(&format!("{base}/{id}/mem_info_vram_total")))
+    };
 
     for (i, d) in devs.iter().filter(|d| is_gpu(d)).enumerate() {
         let mut rows: Vec<(String, String)> = Vec::new();
@@ -197,18 +236,26 @@ fn collect_gpus(devs: &[PciDev]) -> Vec<Section> {
         }
 
         // memoria video
-        if d.vendor == "NVIDIA" && !nvsmi.is_empty() {
-            let parts: Vec<&str> = nvsmi.lines().next().unwrap_or("").split(',').map(|x| x.trim()).collect();
-            if parts.len() >= 3 {
-                rows.push((t("Memoria video").to_string(), parts[1].to_string()));
-                rows.push((t("Versione driver NVIDIA").to_string(), parts[2].to_string()));
+        let mut nvidia_row_used = false;
+        if d.vendor == "NVIDIA" && !nv_rows.is_empty() {
+            if let Some(parts) = nv_rows.iter().find(|p| {
+                p.first().map(|id| bus_tail(id) == bus_tail(&d.slot)).unwrap_or(false)
+            }) {
+                if parts.len() >= 4 {
+                    rows.push((t("Memoria video").to_string(), parts[2].clone()));
+                    rows.push((t("Versione driver NVIDIA").to_string(), parts[3].clone()));
+                    nvidia_row_used = true;
+                }
             }
-        } else if let Some(b) = read_u64(&format!("/sys/bus/pci/devices/0000:{}/mem_info_vram_total", d.slot)) {
-            if b > 0 {
-                rows.push((t("Memoria video").to_string(), cleaner::fmt_bytes(b)));
+        }
+        if !nvidia_row_used {
+            if let Some(b) = vram_bytes(&d.slot) {
+                if b > 0 {
+                    rows.push((t("Memoria video").to_string(), cleaner::fmt_bytes(b)));
+                }
+            } else if d.vendor == "Intel" {
+                rows.push((t("Memoria video").to_string(), t("Condivisa con la RAM (scheda integrata)").to_string()));
             }
-        } else if d.vendor == "Intel" {
-            rows.push((t("Memoria video").to_string(), t("Condivisa con la RAM (scheda integrata)").to_string()));
         }
 
         if i == 0 {
@@ -273,9 +320,9 @@ fn collect_components(devs: &[PciDev], gpus: &[Section]) -> Vec<Section> {
         push("Scheda madre", join_opt(dmi("board_vendor"), dmi("board_name")));
         push("BIOS/UEFI", join_opt(dmi("bios_vendor"), dmi("bios_version")));
         push("Data BIOS", dmi("bios_date"));
-        push(t("Tipo di computer"), dmi("chassis_type").and_then(|c| chassis(&c)));
+        push("Tipo di computer", dmi("chassis_type").and_then(|c| chassis(&c)));
         let boot = if Path::new("/sys/firmware/efi").exists() { t("UEFI") } else { t("BIOS (legacy)") };
-        push(t("Firmware di avvio"), Some(boot.to_string()));
+        push("Firmware di avvio", Some(boot.to_string()));
     }
     v.push(Section { title: t("Sistema e scheda madre").to_string(), rows });
 

@@ -231,17 +231,17 @@ fn delete_job(dirs: bool, hidden: bool, items: Vec<String>) -> Job {
 
 impl App {
     pub(crate) fn ui_cleaner(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::title(ui, "Pulizia");
+        ui::title(ui, t("Pulizia"));
         ui::sub_tabs(
             ui,
             &mut self.sub,
             &[
-                "Pulizia",
-                "Pulizia avanzata",
-                "Risparmio energetico",
-                "Servizi di sistema",
-                "Ottimizzazione performance",
-                "Log sistema",
+                t("Pulizia"),
+                t("Pulizia avanzata"),
+                t("Risparmio energetico"),
+                t("Servizi di sistema"),
+                t("Ottimizzazione performance"),
+                t("Log sistema"),
             ],
         );
         self.snapshot_toggle(ui);
@@ -453,31 +453,35 @@ fn rc_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
 
             let count = self.rc_pkgs.iter().filter(|(_, sel)| *sel).count();
             if ui::primary_button(ui, t("Elimina selezionati"), self.action_enabled() && count > 0).clicked() {
-                let pkgs: Vec<String> = self.rc_pkgs.iter().filter(|(_, sel)| *sel).map(|(p, _)| p.clone()).collect();
-                let joined = pkgs.join(" ");
-                let script = format!("apt-get purge -y {joined} && echo 'Pulizia pacchetti rc completata'");
-                let count_str = count.to_string();
-                let job: Job = Box::new(move |ch| {
-                    let mut prog = ProgressReporter::start(
-                        &ch,
-                        "adv_clean",
-                        t("Purgatura pacchetti residui in corso..."),
-                    );
-                    ch.send(Msg::Log(format!("▶ Purgatura di {} pacchetti rc...", pkgs.len())));
-                    let (ok, out) = util::run_shell(&script, true);
-                    let mark = if ok { "✔" } else { "✘" };
-                    ch.send(Msg::Log(format!("{mark} {}", util::tail(out.trim(), 3).replace('\n', " | "))));
-                    prog.status(t("Aggiornamento elenco residui..."));
-                    let (_, output) = util::run_shell("dpkg -l | awk '/^rc/ {print $2}'", false);
-                    let list: Vec<(String, bool)> = output.lines()
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| (s, true))
-                        .collect();
-                    prog.finish(t("Purgatura completata"));
-                    ch.send(Msg::RcPkgs(list));
-                });
-                self.confirm_snapshot(tf("Eliminare definitivamente i file di configurazione di {} pacchetti?", &[&count_str]), job);
+                let pkgs: Vec<String> = self.rc_pkgs.iter().filter(|(_, sel)| *sel).map(|(p, _)| p.clone())
+                    .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "+.-_:".contains(c)))
+                    .collect();
+                let joined = pkgs.iter().map(|p| util::shq(p)).collect::<Vec<_>>().join(" ");
+                let script = format!("apt-get purge -y -- {joined} && echo 'Pulizia pacchetti rc completata'");
+                if !pkgs.is_empty() {
+                    let count_str = pkgs.len().to_string();
+                    let job: Job = Box::new(move |ch| {
+                        let mut prog = ProgressReporter::start(
+                            &ch,
+                            "adv_clean",
+                            t("Purgatura pacchetti residui in corso..."),
+                        );
+                        ch.send(Msg::Log(format!("▶ Purgatura di {} pacchetti rc...", pkgs.len())));
+                        let (ok, out) = util::run_shell(&script, true);
+                        let mark = if ok { "✔" } else { "✘" };
+                        ch.send(Msg::Log(format!("{mark} {}", util::tail(out.trim(), 3).replace('\n', " | "))));
+                        prog.status(t("Aggiornamento elenco residui..."));
+                        let (_, output) = util::run_shell("dpkg -l | awk '/^rc/ {print $2}'", false);
+                        let list: Vec<(String, bool)> = output.lines()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .map(|s| (s, true))
+                            .collect();
+                        prog.finish(t("Purgatura completata"));
+                        ch.send(Msg::RcPkgs(list));
+                    });
+                    self.confirm_snapshot(tf("Eliminare definitivamente i file di configurazione di {} pacchetti?", &[&count_str]), job);
+                }
             }
         }
     }
@@ -532,7 +536,7 @@ fn flatpak_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
             let count = self.flatpak_unused.iter().filter(|(_, sel)| *sel).count();
             if ui::primary_button(ui, t("Disinstalla selezionati"), self.action_enabled() && count > 0).clicked() {
                 let pkgs: Vec<String> = self.flatpak_unused.iter().filter(|(_, sel)| *sel).map(|(p, _)| p.clone()).collect();
-                let joined = pkgs.join(" ");
+                let joined = pkgs.iter().map(|p| util::shq(p)).collect::<Vec<_>>().join(" ");
                 let script = format!("flatpak uninstall -y {joined} && echo 'Pulizia Flatpak completata'");
                 let count_str = count.to_string();
                 let job: Job = Box::new(move |ch| {
@@ -826,7 +830,7 @@ fn orphan_configs_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
             Some(_) => ui::led(ui, Some(false), t("Servizio fermo (dead)")),
             None => ui::led(ui, None, t("Stato sconosciuto: premi «Verifica stato»")),
         }
-        ui.add_enabled_ui(valid, |ui| {
+        ui.add_enabled_ui(valid && self.action_enabled(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 self.run_btn(
                     ui, ctx, t("Verifica stato"), "svc",
@@ -863,22 +867,24 @@ fn orphan_configs_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
             ui.colored_label(ui::semantic_text(ui::WARN), t("Attenzione: alcune operazioni richiedono privilegi di amministratore."));
         });
         ui.add_space(3.0);
-        ui.horizontal_wrapped(|ui| {
-            self.run_btn(
-                ui, ctx, t("Analisi avvio"), "perf",
-                "systemd-analyze 2>&1; echo; systemd-analyze blame 2>&1 | head -15",
-                false, None,
-            );
-            self.run_btn(
-                ui, ctx, t("Trova processi pesanti"), "perf",
-                "ps -eo pid,user:12,pcpu,pmem,comm --sort=-pcpu | head -12; echo; ps -eo pid,user:12,pcpu,pmem,comm --sort=-pmem | head -8",
-                false, None,
-            );
-            self.run_btn(
-                ui, ctx, t("Manutenzione disco (TRIM)"), "perf",
-                "fstrim -av 2>&1",
-                true, None,
-            );
+        ui.add_enabled_ui(self.action_enabled(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                self.run_btn(
+                    ui, ctx, t("Analisi avvio"), "perf",
+                    "systemd-analyze 2>&1; echo; systemd-analyze blame 2>&1 | head -15",
+                    false, None,
+                );
+                self.run_btn(
+                    ui, ctx, t("Trova processi pesanti"), "perf",
+                    "ps -eo pid,user:12,pcpu,pmem,comm --sort=-pcpu | head -12; echo; ps -eo pid,user:12,pcpu,pmem,comm --sort=-pmem | head -8",
+                    false, None,
+                );
+                self.run_btn(
+                    ui, ctx, t("Manutenzione disco (TRIM)"), "perf",
+                    "fstrim -av 2>&1",
+                    true, None,
+                );
+            });
         });
         ui.add_space(3.0);
         ui.label(egui::RichText::new(t("Gestione swap")).strong().size(18.0));
@@ -893,13 +899,15 @@ fn orphan_configs_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let all = format!(
             "fstrim -av 2>&1; sync; echo 3 > /proc/sys/vm/drop_caches; sysctl -w vm.swappiness={tune}; sysctl -w vm.vfs_cache_pressure=50; apt-get clean; echo 'OK'"
         );
-        ui.horizontal_wrapped(|ui| {
-            self.run_btn(ui, ctx, t("Applica swappiness"), "perf", &swap, true, None);
-            ui.add_space(5.0);
-            self.run_btn(
-                ui, ctx, t("Ottimizza tutto"), "perf", &all, true,
-                Some(t("Eseguire la manutenzione completa (TRIM, pulizia cache, ottimizzazione memoria)?")),
-            );
+        ui.add_enabled_ui(self.action_enabled(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                self.run_btn(ui, ctx, t("Applica swappiness"), "perf", &swap, true, None);
+                ui.add_space(5.0);
+                self.run_btn(
+                    ui, ctx, t("Ottimizza tutto"), "perf", &all, true,
+                    Some(t("Eseguire la manutenzione completa (TRIM, pulizia cache, ottimizzazione memoria)?")),
+                );
+            });
         });
         self.show_out(ui, "perf", 320.0);
     }
@@ -916,7 +924,7 @@ fn orphan_configs_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
             ui.text_edit_singleline(&mut self.log_filter);
         });
         let filter = self.log_filter.trim().to_string();
-        let tail = if filter.is_empty() { String::new() } else { format!(" | grep -i {}", util::shq(&filter)) };
+        let tail = if filter.is_empty() { String::new() } else { format!(" | grep -i -- {}", util::shq(&filter)) };
         let root = self.log_root;
         let cmds: [(&'static str, String); 4] = [
             ("Ultimi 100 eventi", format!("journalctl -n 100 --no-pager 2>&1{tail}")),

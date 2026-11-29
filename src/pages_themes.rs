@@ -207,15 +207,22 @@ pub fn install_files(paths: &[String]) -> Result<Vec<String>, String> {
 pub fn remove_items(items: &[CustomItem]) -> Result<(), String> {
     let mut updated_fonts = false;
     for item in items {
-        if item.path.exists() {
-            if item.path.is_dir() {
-                std::fs::remove_dir_all(&item.path).map_err(|e| e.to_string())?;
-            } else {
-                std::fs::remove_file(&item.path).map_err(|e| e.to_string())?;
-            }
-            if item.item_type == ThemeType::Font {
-                updated_fonts = true;
-            }
+        let md = match std::fs::symlink_metadata(&item.path) {
+            Ok(md) => md,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        // Rimuove il link stesso: `is_dir()` seguirebbe il symlink e una
+        // destinazione rotta non risulterebbe nemmeno esistente.
+        if md.file_type().is_symlink() {
+            std::fs::remove_file(&item.path).map_err(|e| e.to_string())?;
+        } else if md.is_dir() {
+            std::fs::remove_dir_all(&item.path).map_err(|e| e.to_string())?;
+        } else {
+            std::fs::remove_file(&item.path).map_err(|e| e.to_string())?;
+        }
+        if item.item_type == ThemeType::Font {
+            updated_fonts = true;
         }
     }
     if updated_fonts {
@@ -226,15 +233,15 @@ pub fn remove_items(items: &[CustomItem]) -> Result<(), String> {
 
 impl App {
     pub fn ui_themes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::title(ui, "Gestione Font e Temi / Icone Utente");
+        ui::title(ui, t("Gestione Font e Temi / Icone Utente"));
         ui::hint(
             ui,
-            "Installa o rimuovi rapidamente pacchetti di icone, temi GTK/cursore e font personali in ~/.local/share e ~/.icons. L'installazione di font aggiornerà automaticamente la cache di sistema (fc-cache).",
+            t("Installa o rimuovi rapidamente pacchetti di icone, temi GTK/cursore e font personali in ~/.local/share e ~/.icons. L'installazione di font aggiornerà automaticamente la cache di sistema (fc-cache)."),
         );
 
         ui.add_space(3.0);
         ui.horizontal(|ui| {
-            if ui.add_enabled(!self.busy, egui::Button::new(t("Scansiona elementi utente"))).clicked() {
+            if ui.add_enabled(self.action_enabled(), egui::Button::new(t("Scansiona elementi utente"))).clicked() {
                 let items = scan_user_themes();
                 self.theme_items = items;
                 self.log.push_str("✔ Scansione font, icone e temi utente completata.\n");

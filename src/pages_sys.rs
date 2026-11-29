@@ -279,7 +279,13 @@ impl App {
                             .size(13.0)
                             .color(ui::text_primary()),
                     );
-                    if ui.button(egui::RichText::new(t("Vedi le note di rilascio")).size(13.0)).clicked() {
+                    if ui
+                        .add_enabled(
+                            self.action_enabled(),
+                            egui::Button::new(egui::RichText::new(t("Vedi le note di rilascio")).size(13.0)),
+                        )
+                        .clicked()
+                    {
                         let _ = std::process::Command::new("xdg-open")
                             .arg(update_check::RELEASES_URL)
                             .spawn();
@@ -292,7 +298,7 @@ impl App {
 
     pub(crate) fn ui_dashboard(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Option<Page> {
         let mut goto: Option<Page> = None;
-        ui::title_compact(ui, "Dashboard");
+        ui::title_compact(ui, t("Dashboard"));
         ui.spacing_mut().item_spacing.y = 3.0;
         self.update_notice_ui(ui);
         self.ui_slow_diag(ui, ctx, &mut goto);
@@ -354,7 +360,7 @@ impl App {
 
         // Striscia di indicatori sintetici, come nelle utility classiche di Windows.
         ui.add_space(3.0);
-        ui::section_compact(ui, "◆", "Indicatori", "Panoramica immediata del sistema");
+        ui::section_compact(ui, "◆", t("Indicatori"), t("Panoramica immediata del sistema"));
         let recoverable: u64 = self.items.iter().filter(|it| it.selected).filter_map(|it| it.size).sum();
         let updates = if self.upd_checked {
             (self.upd_apt.len() + self.upd_flat.len()).to_string()
@@ -371,8 +377,8 @@ impl App {
         let kpis = [
             ("✓", problems.to_string(), t("Problemi"), if problems > 0 { ui::semantic_text(ui::BAD) } else { ui::semantic_text(ui::GOOD) }),
             ("▣", cleaner::fmt_bytes(recoverable), t("Da recuperare"), ui::accent_text()),
-            ("↻", updates, "Aggiornamenti", ui::semantic_text(ui::BLUE_LIGHT)),
-            ("◉", format!("{:.0}%", disk_frac * 100.0), "Disco", ui::semantic_text(ui::level_color(disk_frac))),
+            ("↻", updates, t("Aggiornamenti"), ui::semantic_text(ui::BLUE_LIGHT)),
+            ("◉", format!("{:.0}%", disk_frac * 100.0), t("Disco"), ui::semantic_text(ui::level_color(disk_frac))),
         ];
         // Tante card quante ne entrano: 4 su schermi larghi, 2 su quelli compatti.
         let kpi_cols = ui::column_count(ui, 156.0, 8.0, 4);
@@ -391,18 +397,18 @@ impl App {
         }
 
         ui.add_space(3.0);
-        ui::section_compact(ui, "▦", "Accessi rapidi", "Gli strumenti più usati, a portata di clic");
+        ui::section_compact(ui, "▦", t("Accessi rapidi"), t("Gli strumenti più usati, a portata di clic"));
 
         let tile_w = 168.0_f32;
         let gap = 8.0_f32;
         let cols = ((ui.available_width() + gap) / (tile_w + gap)).floor().max(1.0) as usize;
         let items = [
-            (Page::Cleaner, "Pulizia", "Libera spazio su disco"),
-            (Page::Fixer, "Fixer", "Ripara gli errori di sistema"),
-            (Page::Repos, "Driver", "Rileva e installa i driver"),
-            (Page::Disk, "Disco", "Salute e spazio"),
-            (Page::Backup, "Backup", "Proteggi i tuoi dati"),
-            (Page::Firewall, "Sicurezza", "Firewall e porte"),
+            (Page::Cleaner, t("Pulizia"), t("Libera spazio su disco")),
+            (Page::Fixer, t("Fixer"), t("Ripara gli errori di sistema")),
+            (Page::Repos, t("Driver"), t("Rileva e installa i driver")),
+            (Page::Disk, t("Disco"), t("Salute e spazio")),
+            (Page::Backup, t("Backup"), t("Proteggi i tuoi dati")),
+            (Page::Firewall, t("Sicurezza"), t("Firewall e porte")),
         ];
         for chunk in items.chunks(cols) {
             let row_w = chunk.len() as f32 * tile_w + chunk.len().saturating_sub(1) as f32 * gap;
@@ -439,13 +445,13 @@ impl App {
         ui.columns(3, |columns| {
             {
                 let ui = &mut columns[0];
-                ui::section_compact(ui, "◉", "Stato in tempo reale", "");
+                ui::section_compact(ui, "◉", t("Stato in tempo reale"), "");
                 ui::card_tinted_compact(ui, ui::ACCENT, |ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(4.0, 6.0);
                     let gauges = [
                         ("CPU", cpu, tf("{} thread", &[&i.cpu.threads])),
                         ("RAM", ram, format!("{} / {}", cleaner::fmt_bytes(i.sys.used_memory()), cleaner::fmt_bytes(i.sys.total_memory()))),
-                        ("Swap", swap, cleaner::fmt_bytes(i.sys.total_swap())),
+                        (t("Swap"), swap, cleaner::fmt_bytes(i.sys.total_swap())),
                         (t("Disco /"), dfrac, dsub),
                     ];
                     let row_w = 4.0 * 60.0 + 3.0 * 4.0;
@@ -462,7 +468,7 @@ impl App {
             }
             {
                 let ui = &mut columns[1];
-                ui::section_compact(ui, "↗", "Andamento", "");
+                ui::section_compact(ui, "↗", t("Andamento"), "");
                 ui::card_tinted_compact(ui, ui::BLUE_LIGHT, |ui| {
                     ui.label(egui::RichText::new(t("Utilizzo CPU (ultimi 60 secondi)")).size(12.0).strong());
                     ui::sparkline(ui, &self.cpu_hist, ui::ACCENT, 34.0);
@@ -473,7 +479,7 @@ impl App {
             }
             {
                 let ui = &mut columns[2];
-                ui::section_compact(ui, "ⓘ", "Informazioni di sistema", "");
+                ui::section_compact(ui, "ⓘ", t("Informazioni di sistema"), "");
                 ui::card_compact(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     let cell_w = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
@@ -485,9 +491,9 @@ impl App {
                             let mut rows: Vec<(String, String)> =
                                 i.os.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                             let up = sysinfo::System::uptime();
-                            rows.push(("Uptime".into(), format!("{}g {}h {}m", up / 86400, up % 86400 / 3600, up % 3600 / 60)));
+                            rows.push((t("Uptime").into(), format!("{}g {}h {}m", up / 86400, up % 86400 / 3600, up % 3600 / 60)));
                             if let Some((label, temp)) = i.temps.first() {
-                                rows.push(("Temperatura".into(), format!("{label}: {temp:.0} °C")));
+                                rows.push((t("Temperatura").into(), format!("{label}: {temp:.0} °C")));
                             }
                             for (k, v) in rows {
                                 ui::kv_compact(ui, &k, &v);
@@ -500,11 +506,11 @@ impl App {
     }
 
     pub(crate) fn ui_info(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::title(ui, "Info hardware e sistema");
+        ui::title(ui, t("Info hardware e sistema"));
         ui::sub_tabs(
             ui,
             &mut self.sub,
-            &["Info", "Hardware e rete", "Memoria RAM", "Scheda video", "Tutti i componenti"],
+            &[t("Info"), t("Hardware e rete"), t("Memoria RAM"), t("Scheda video"), t("Tutti i componenti")],
         );
         match self.sub {
             0 => self.info_main(ui),
@@ -518,13 +524,13 @@ impl App {
     fn info_main(&self, ui: &mut egui::Ui) {
         let i = &self.info;
         ui::card(ui, |ui| {
-            ui::section(ui, "ⓘ", "Sistema", "Informazioni principali sul sistema");
+            ui::section(ui, "ⓘ", t("Sistema"), t("Informazioni principali sul sistema"));
             egui::Grid::new("i_os").num_columns(2).striped(true).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
                 for (k, v) in &i.os {
                     ui::kv(ui, k, v);
                 }
                 let up = sysinfo::System::uptime();
-                ui::kv(ui, "Uptime", &format!("{}g {}h {}m", up / 86400, up % 86400 / 3600, up % 3600 / 60));
+                ui::kv(ui, t("Uptime"), &format!("{}g {}h {}m", up / 86400, up % 86400 / 3600, up % 3600 / 60));
                 for (k, v) in &i.hw {
                     if k == "Scheda madre" || k == "Modello" {
                         ui::kv(ui, k, v);
@@ -539,13 +545,13 @@ impl App {
                     })
                     .or(i.temps.first());
                 if let Some((l, tv)) = temp {
-                    ui::kv(ui, "Temperatura CPU", &format!("{tv:.0} °C ({l})"));
+                    ui::kv(ui, t("Temperatura CPU"), &format!("{tv:.0} °C ({l})"));
                 }
             });
         });
         ui.add_space(4.0);
         ui::card(ui, |ui| {
-            ui::section(ui, "▤", "Memoria", "RAM, swap e memoria compressa");
+            ui::section(ui, "▤", t("Memoria"), t("RAM, swap e memoria compressa"));
             let (tm, um) = (i.sys.total_memory(), i.sys.used_memory());
             let (ts, us) = (i.sys.total_swap(), i.sys.used_swap());
             ui.add(ui::bar(um as f32 / tm.max(1) as f32)
@@ -575,7 +581,7 @@ impl App {
         });
         ui.add_space(4.0);
         ui::card(ui, |ui| {
-            ui::section(ui, "◔", "Dischi", "Spazio utilizzato sui volumi montati");
+            ui::section(ui, "◔", t("Dischi"), t("Spazio utilizzato sui volumi montati"));
             for d in &i.disks {
                 let used = d.total.saturating_sub(d.free);
                 let frac = used as f32 / d.total.max(1) as f32;
@@ -592,7 +598,7 @@ impl App {
         });
         ui.add_space(4.0);
         ui::card(ui, |ui| {
-            ui::section(ui, "◎", "Rete", "Stato di connessione e interfacce");
+            ui::section(ui, "◎", t("Rete"), t("Stato di connessione e interfacce"));
             let online = match &self.net {
                 Some(n) if n.inet == Some(true) => Some(true),
                 Some(_) => Some(false),
@@ -612,17 +618,17 @@ impl App {
     fn info_hw(&self, ui: &mut egui::Ui) {
         let i = &self.info;
         ui::card(ui, |ui| {
-            ui::section(ui, "◈", "Processore", "Modello, core e utilizzo in tempo reale");
+            ui::section(ui, "◈", t("Processore"), t("Modello, core e utilizzo in tempo reale"));
             egui::Grid::new("i_cpu").num_columns(2).striped(true).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
-                ui::kv(ui, "Modello", &i.cpu.model);
-                ui::kv(ui, "Produttore", &i.cpu.vendor);
-                ui::kv(ui, "Dettagli", &i.cpu.details);
-                ui::kv(ui, "Architettura", &i.cpu.arch);
+                ui::kv(ui, t("Modello"), &i.cpu.model);
+                ui::kv(ui, t("Produttore"), &i.cpu.vendor);
+                ui::kv(ui, t("Dettagli"), &i.cpu.details);
+                ui::kv(ui, t("Architettura"), &i.cpu.arch);
                 let phys = i.cpu.physical.map(|p| p.to_string()).unwrap_or_else(|| "n/d".into());
-                ui::kv(ui, "Core fisici", &phys);
-                ui::kv(ui, "Thread", &i.cpu.threads.to_string());
+                ui::kv(ui, t("Core fisici"), &phys);
+                ui::kv(ui, t("Thread"), &i.cpu.threads.to_string());
                 if !i.cpu.caches.is_empty() {
-                    ui::kv(ui, "Cache", &i.cpu.caches.join(" · "));
+                    ui::kv(ui, t("Cache"), &i.cpu.caches.join(" · "));
                 }
             });
             ui.add_space(4.0);
@@ -641,7 +647,7 @@ impl App {
         });
         ui.add_space(4.0);
         ui::card(ui, |ui| {
-            ui::section(ui, "▤", "Memoria e dischi (modelli)", "Capacità RAM e dispositivi a blocchi");
+            ui::section(ui, "▤", t("Memoria e dischi (modelli)"), t("Capacità RAM e dispositivi a blocchi"));
             ui.label(format!("{}: {}", t("RAM totale"), cleaner::fmt_bytes(i.sys.total_memory())));
             ui.add_space(4.0);
             ui::output_box(ui, &i.lsblk, 140.0);
@@ -649,7 +655,7 @@ impl App {
         if !i.hw.is_empty() {
             ui.add_space(4.0);
             ui::card(ui, |ui| {
-                ui::section(ui, "▣", "Scheda madre e BIOS", "Identificativi della piattaforma");
+                ui::section(ui, "▣", t("Scheda madre e BIOS"), t("Identificativi della piattaforma"));
                 egui::Grid::new("i_hw").num_columns(2).striped(true).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
                     for (k, v) in &i.hw {
                         ui::kv(ui, k, v);
@@ -659,7 +665,7 @@ impl App {
         }
         ui.add_space(4.0);
         ui::card(ui, |ui| {
-            ui::section(ui, "▦", "Scheda video", "GPU rilevate dal sistema");
+            ui::section(ui, "▦", t("Scheda video"), t("GPU rilevate dal sistema"));
             if i.gpu.is_empty() {
                 ui.label(t("Non rilevata (installa pciutils: sudo apt install pciutils)"));
             }
@@ -669,7 +675,7 @@ impl App {
         });
         ui.add_space(4.0);
         ui::card(ui, |ui| {
-            ui::section(ui, "◎", "Rete", "Interfacce e gateway predefinito");
+            ui::section(ui, "◎", t("Rete"), t("Interfacce e gateway predefinito"));
             ui::output_box(ui, if i.net.is_empty() { t("Nessuna interfaccia con IP") } else { &i.net }, 100.0);
             ui.add_space(4.0);
             let gateway = if i.gateway.is_empty() { t("n/d") } else { i.gateway.as_str() };
@@ -678,12 +684,16 @@ impl App {
     }
 
     pub(crate) fn ui_disk(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::title(ui, "Disco");
-        ui::sub_tabs(ui, &mut self.sub, &["Analisi disco", "File grandi", "Spazio disco", "Stress test"]);
+        ui::title(ui, t("Disco"));
+        ui::sub_tabs(
+            ui,
+            &mut self.sub,
+            &[t("Analisi disco"), t("File grandi"), t("Spazio disco"), t("Stress test")],
+        );
         match self.sub {
             0 => {
                 ui::card(ui, |ui| {
-                    ui::section(ui, "◔", "Salute disco", "Verifica lo stato S.M.A.R.T. dei dispositivi");
+                    ui::section(ui, "◔", t("Salute disco"), t("Verifica lo stato S.M.A.R.T. dei dispositivi"));
                     ui.label(t("Verifica lo stato di salute dei dischi (richiede smartmontools)."));
                     ui.add_space(4.0);
                     egui::CollapsingHeader::new(egui::RichText::new(t("Dischi rilevati")).strong().size(16.0)).default_open(false).show(ui, |ui| {
@@ -729,13 +739,13 @@ impl App {
                 });
                 ui.add_space(4.0);
                 ui::card(ui, |ui| {
-                    ui::section(ui, "▤", "Risultato S.M.A.R.T.", "Output dei controlli sul disco selezionato");
+                    ui::section(ui, "▤", t("Risultato S.M.A.R.T."), t("Output dei controlli sul disco selezionato"));
                     self.show_out(ui, "smart", 340.0);
                 });
             }
             1 => {
                 ui::card(ui, |ui| {
-                    ui::section(ui, "🔍", "File grandi", "Trova file pesanti e poco usati nella home");
+                    ui::section(ui, "🔍", t("File grandi"), t("Trova file pesanti e poco usati nella home"));
                     ui.label(t("Trova i file grandi e inutilizzati nella tua cartella personale."));
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
@@ -792,7 +802,7 @@ impl App {
             }
             2 => {
                 ui::card(ui, |ui| {
-                    ui::section(ui, "📏", "Spazio disco", "Calcola la dimensione delle cartelle principali");
+                    ui::section(ui, "📏", t("Spazio disco"), t("Calcola la dimensione delle cartelle principali"));
                     ui.label(t("Calcola la dimensione delle cartelle principali di un percorso."));
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
@@ -813,13 +823,13 @@ impl App {
                 });
                 ui.add_space(4.0);
                 ui::card(ui, |ui| {
-                    ui::section(ui, "▤", "Risultato", "Cartelle ordinate per dimensione");
+                    ui::section(ui, "▤", t("Risultato"), t("Cartelle ordinate per dimensione"));
                     self.show_out(ui, "du", 420.0);
                 });
             }
             _ => {
                 ui::card(ui, |ui| {
-                    ui::section(ui, "🔥", "Stress test", "Metti sotto sforzo CPU e RAM per verificare la stabilità");
+                    ui::section(ui, "🔥", t("Stress test"), t("Metti sotto sforzo CPU e RAM per verificare la stabilità"));
                     ui.label(t("Mette sotto sforzo processore e memoria per individuare instabilità."));
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
@@ -856,7 +866,7 @@ impl App {
                 });
                 ui.add_space(4.0);
                 ui::card(ui, |ui| {
-                    ui::section(ui, "▤", "Risultato", "Output del test eseguito");
+                    ui::section(ui, "▤", t("Risultato"), t("Output del test eseguito"));
                     self.show_out(ui, "stress", 120.0);
                 });
             }
@@ -974,10 +984,14 @@ impl App {
                     row.col(|ui| { ui.label(&p.mem); });
                     row.col(|ui| { ui.label(&p.cmd); });
                     row.col(|ui| {
-                        if ui.small_button(t("Termina")).clicked() {
+                        if ui.add_enabled(self.action_enabled(), egui::Button::new(t("Termina")).small()).clicked() {
                             act = Some((p.pid.clone(), "TERM", p.user != me));
                         }
-                        if ui.small_button(t("Kill")).on_hover_text(t("Chiusura forzata (SIGKILL)")).clicked() {
+                        if ui
+                            .add_enabled(self.action_enabled(), egui::Button::new(t("Kill")).small())
+                            .on_hover_text(t("Chiusura forzata (SIGKILL)"))
+                            .clicked()
+                        {
                             act = Some((p.pid.clone(), "KILL", p.user != me));
                         }
                     });
@@ -1027,7 +1041,7 @@ impl App {
 
     pub(crate) fn ui_apps(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui::title(ui, t("App installate"));
-        ui::sub_tabs(ui, &mut self.sub, &["Pacchetti APT", "Pacchetti Flatpak"]);
+        ui::sub_tabs(ui, &mut self.sub, &[t("Pacchetti APT"), t("Pacchetti Flatpak")]);
         let apt = self.sub == 0;
         if apt {
             ui::hint(
@@ -1064,7 +1078,7 @@ impl App {
         let shown = rows.len();
         ui.horizontal_wrapped(|ui| {
             ui::filter_bar(ui, &mut self.pkg_filter, shown, total);
-            if ui.button(t("🔄 Ricarica")).clicked() {
+            if ui.add_enabled(self.action_enabled(), egui::Button::new(t("🔄 Ricarica"))).clicked() {
                 self.load_pkgs(ctx);
             }
         });
@@ -1123,7 +1137,11 @@ impl App {
                         }
                     });
                     row.col(|ui| {
-                        if ui.small_button("🗑").on_hover_text(t("Disinstalla")).clicked() {
+                        if ui
+                            .add_enabled(self.action_enabled(), egui::Button::new("🗑").small())
+                            .on_hover_text(t("Disinstalla"))
+                            .clicked()
+                        {
                             rm = Some(name.clone());
                         }
                     });
@@ -1190,9 +1208,9 @@ impl App {
     }
 
     pub(crate) fn ui_zram(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::title(ui, "Ottimizza RAM (zRAM)");
+        ui::title(ui, t("Ottimizza RAM (zRAM)"));
         ui::card(ui, |ui| {
-            ui::section(ui, "⚡", "Ottimizza RAM (zRAM)", "Memoria compressa nella RAM per migliorare la reattività");
+            ui::section(ui, "⚡", t("Ottimizza RAM (zRAM)"), t("Memoria compressa nella RAM per migliorare la reattività"));
             ui.label(t("Crea una memoria compressa virtuale nella RAM fisica per migliorare le prestazioni quando la memoria scarseggia."));
             ui.add_space(4.0);
             let total_mb = (self.info.sys.total_memory() / 1024 / 1024).max(512) as u32;
@@ -1223,7 +1241,7 @@ impl App {
         });
         ui.add_space(4.0);
         ui::card(ui, |ui| {
-            ui::section(ui, "▤", "Stato attuale", "Utilizzo e compressione della zRAM");
+            ui::section(ui, "▤", t("Stato attuale"), t("Utilizzo e compressione della zRAM"));
             match zram_info() {
                 Some(z) => {
                     let frac = z.orig as f32 / z.size.max(1) as f32;
@@ -1246,7 +1264,7 @@ impl App {
         });
         ui.add_space(4.0);
         ui::card(ui, |ui| {
-            ui::section(ui, "▣", "Output", "Risultato delle operazioni zRAM");
+            ui::section(ui, "▣", t("Output"), t("Risultato delle operazioni zRAM"));
             self.show_out(ui, "zram", 100.0);
         });
     }
@@ -1310,11 +1328,11 @@ impl App {
     }
 
     pub(crate) fn ui_temps(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::title(ui, "Monitor temperature");
+        ui::title(ui, t("Monitor temperature"));
         self.cooling_card(ui, ctx);
         ui.add_space(4.0);
         ui::card(ui, |ui| {
-            ui::section(ui, "🌡", "Temperature", "Sensori termici rilevati dal sistema");
+            ui::section(ui, "🌡", t("Temperature"), t("Sensori termici rilevati dal sistema"));
             if self.info.temps.is_empty() {
                 ui.label(t("Nessun sensore rilevato. Installa e configura lm-sensors: sudo apt install lm-sensors && sudo sensors-detect"));
                 return;
@@ -1332,17 +1350,17 @@ impl App {
     }
 
     pub(crate) fn ui_network(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::title(ui, "Rete");
+        ui::title(ui, t("Rete"));
         ui::hint(
             ui,
-            "Le tre spie dicono se il router (gateway), il DNS (che traduce i nomi dei siti in indirizzi) e Internet funzionano: verde = ok, rosso = problema. «Test diagnostico» le ricontrolla; «Ripristina rete e Wi-Fi» riavvia la rete se qualcosa non va.",
+            t("Le tre spie dicono se il router (gateway), il DNS (che traduce i nomi dei siti in indirizzi) e Internet funzionano: verde = ok, rosso = problema. «Test diagnostico» le ricontrolla; «Ripristina rete e Wi-Fi» riavvia la rete se qualcosa non va."),
         );
         let (g, d, i) = match &self.net {
             Some(n) => (n.gw, n.dns, n.inet),
             None => (None, None, None),
         };
         ui::card(ui, |ui| {
-            ui::section(ui, "◎", "Diagnostica di rete", "Verifica rapida di gateway, DNS e Internet");
+            ui::section(ui, "◎", t("Diagnostica di rete"), t("Verifica rapida di gateway, DNS e Internet"));
             ui::led(ui, g, t("Gateway locale (router)"));
             ui.add_space(2.0);
             ui::led(ui, d, t("Servizio DNS"));
@@ -1369,7 +1387,7 @@ impl App {
         });
         ui.add_space(4.0);
         ui::card(ui, |ui| {
-            ui::section(ui, "▤", "Interfacce", "Indirizzi e interfacce di rete attive");
+            ui::section(ui, "▤", t("Interfacce"), t("Indirizzi e interfacce di rete attive"));
             ui::output_box(ui, if self.info.net.is_empty() { t("Nessuna interfaccia con IP") } else { &self.info.net }, 120.0);
             ui.add_space(4.0);
             let gateway = if self.info.gateway.is_empty() { t("n/d") } else { self.info.gateway.as_str() };
@@ -1379,7 +1397,7 @@ impl App {
         self.ui_vpn(ui, ctx);
         ui.add_space(4.0);
         ui::card(ui, |ui| {
-            ui::section(ui, "▣", "Output rete", "Risultato dei comandi di rete");
+            ui::section(ui, "▣", t("Output rete"), t("Risultato dei comandi di rete"));
             self.show_out(ui, "net", 100.0);
         });
     }

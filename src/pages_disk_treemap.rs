@@ -32,13 +32,15 @@ impl DiskCategory {
         DiskCategory::System,
     ];
 
+    /// Restituisce la chiave di traduzione: chi la mostra applica `t` una sola
+    /// volta, evitando la doppia traduzione delle etichette già localizzate.
     pub fn label(self) -> &'static str {
         match self {
-            DiskCategory::Media => t("Video/Media"),
-            DiskCategory::Archive => t("Archivi/ISO"),
-            DiskCategory::Development => t("Sviluppo/Build"),
-            DiskCategory::Documents => t("Documenti"),
-            DiskCategory::System => t("Sistema/Altro"),
+            DiskCategory::Media => "Video/Media",
+            DiskCategory::Archive => "Archivi/ISO",
+            DiskCategory::Development => "Sviluppo/Build",
+            DiskCategory::Documents => "Documenti",
+            DiskCategory::System => "Sistema/Altro",
         }
     }
 }
@@ -179,7 +181,7 @@ pub fn scan_directory_recursive(
     entries.sort_unstable_by(compare_entries);
     top_files.sort_unstable_by(compare_entries);
 
-    let total_bytes = entries.iter().map(|e| e.size).sum();
+    let total_bytes = entries.iter().fold(0u64, |sum, e| sum.saturating_add(e.size));
     DirScan {
         path: root.to_path_buf(),
         entries,
@@ -257,7 +259,7 @@ fn walk(
                 counters,
                 on_progress,
             );
-            total += size;
+            total = total.saturating_add(size);
             let category = category_for(&path, true);
             entries.push(DiskEntry {
                 name,
@@ -270,7 +272,7 @@ fn walk(
             counters.files += 1;
             on_progress(counters.files + counters.dirs);
             let size = meta.len();
-            total += size;
+            total = total.saturating_add(size);
             let category = category_for(&path, false);
             let entry = DiskEntry {
                 name,
@@ -310,7 +312,7 @@ fn worst(row: &[f64], short: f64) -> f64 {
 pub fn squarify(sizes: &[u64], area: (f32, f32, f32, f32), gap: f32) -> Vec<TreemapCell> {
     let (mut x, mut y, mut w, mut h) = area;
     let mut out = Vec::new();
-    let total: u64 = sizes.iter().sum();
+    let total: u128 = sizes.iter().map(|&v| v as u128).sum();
     if total == 0 || w <= 0.0 || h <= 0.0 {
         return out;
     }
@@ -381,7 +383,7 @@ pub fn squarify(sizes: &[u64], area: (f32, f32, f32, f32), gap: f32) -> Vec<Tree
 }
 
 fn inset(x: f32, y: f32, w: f32, h: f32, gap: f32, index: usize) -> TreemapCell {
-    let g = gap.min(w * 0.4).min(h * 0.4);
+    let g = gap.max(0.0).min(w * 0.4).min(h * 0.4);
     TreemapCell {
         index,
         x: x + g * 0.5,
@@ -424,17 +426,36 @@ pub fn format_exact(bytes: u64) -> String {
     }
 }
 
-/// Percorsi da mostrare nella breadcrumb, già assoluti.
+/// Percorsi da mostrare nella breadcrumb. Gestisce anche percorsi relativi e
+/// componenti `..`, senza produrre una radice fittizia.
 pub fn breadcrumbs(path: &Path) -> Vec<PathBuf> {
-    let mut out = vec![PathBuf::from("/")];
-    let mut cur = PathBuf::from("/");
+    use std::path::Component;
+
+    let mut out = Vec::new();
+    let mut cur = PathBuf::new();
     for c in path.components() {
-        let s = c.as_os_str();
-        if s.is_empty() || s == "/" {
-            continue;
+        match c {
+            Component::Prefix(p) => {
+                cur.push(p.as_os_str());
+                out.push(cur.clone());
+            }
+            Component::RootDir => {
+                cur.push(Path::new("/"));
+                out.push(cur.clone());
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                cur.pop();
+                out.push(cur.clone());
+            }
+            Component::Normal(s) => {
+                cur.push(s);
+                out.push(cur.clone());
+            }
         }
-        cur.push(s);
-        out.push(cur.clone());
+    }
+    if out.is_empty() {
+        out.push(path.to_path_buf());
     }
     out
 }

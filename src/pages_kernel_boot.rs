@@ -341,14 +341,19 @@ impl App {
         );
 
         let busy = self.busy;
+        // Le azioni vengono accodate da `spawn`: la disponibilità va presa da
+        // `action_enabled()`, non da `!busy`, così non si disabilitano i
+        // pulsanti mentre un'altra operazione è in corso.
+        let actions = self.action_enabled();
+        let selected = self.kb_report.selected_packages();
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(!busy, egui::Button::new(crate::i18n::t("Scansiona kernel e /boot"))).clicked() {
+            if ui.add_enabled(actions, egui::Button::new(crate::i18n::t("Scansiona kernel e /boot"))).clicked() {
                 self.kb_scan(ctx);
             }
             if ui::primary_button(
                 ui,
                 crate::i18n::t("Rimuovi kernel selezionati"),
-                !busy && self.kb_report.selected_packages().len() > 0,
+                actions && !selected.is_empty(),
             )
             .clicked()
             {
@@ -452,8 +457,14 @@ impl App {
                 for (idx, entry) in self.kb_report.kernels.iter_mut().enumerate() {
                     ui.push_id(format!("kb-kernel-{idx}"), |ui| {
                         ui.horizontal_wrapped(|ui| {
+                            // Il kernel in uso e il fallback non possono mai
+                            // entrare nei pacchetti da rimuovere nemmeno se in
+                            // un vecchio report risultavano spuntati.
+                            if entry.protected {
+                                entry.selected = false;
+                            }
                             ui.add_enabled(
-                                !busy && !entry.protected,
+                                actions && !entry.protected,
                                 egui::Checkbox::new(
                                     &mut entry.selected,
                                     egui::RichText::new(&entry.version).strong().size(15.0),

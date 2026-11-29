@@ -79,6 +79,7 @@ pub fn read_services() -> Vec<SystemdService> {
 
 impl App {
     pub(crate) fn ui_services(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let can_act = self.action_enabled();
         ui::title(ui, t("Gestore Servizi Systemd"));
         ui::hint(
             ui,
@@ -87,7 +88,7 @@ impl App {
 
         ui.add_space(3.0);
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(self.action_enabled(), egui::Button::new(t("Ricarica elenco"))).clicked() {
+            if ui.add_enabled(can_act, egui::Button::new(t("Ricarica elenco"))).clicked() {
                 self.spawn(ctx, move |ch| {
                     ch.send(Msg::Services(read_services()));
                 });
@@ -110,7 +111,7 @@ impl App {
 
         let total = self.services_list.len();
         let filter = self.svc_filter.to_lowercase();
-        let mut filtered: Vec<SystemdService> = self
+        let mut filtered: Vec<&SystemdService> = self
             .services_list
             .iter()
             .filter(|s| {
@@ -119,7 +120,6 @@ impl App {
                     || s.description.to_lowercase().contains(&filter)
                     || s.active_state.to_lowercase().contains(&filter)
             })
-            .cloned()
             .collect();
 
         filtered.sort_by(|a, b| {
@@ -219,20 +219,20 @@ impl App {
                     });
                     row.col(|ui| {
                         if svc.is_masked {
-                            if ui.add_enabled(self.action_enabled(), egui::Button::new(t("Smaschera e Attiva")).small()).clicked() {
+                            if ui.add_enabled(can_act, egui::Button::new(t("Smaschera e Attiva")).small()).clicked() {
                                 let script = format!("systemctl unmask {} && systemctl enable --now {}", util::shq(&name), util::shq(&name));
                                 action_cmd = Some(("services".into(), script, true));
                             }
                         } else {
                             let is_active = svc.active_state == "active";
                             let lbl = if is_active { t("Ferma") } else { t("Avvia") };
-                            if ui.add_enabled(self.action_enabled(), egui::Button::new(lbl).small()).clicked() {
+                            if ui.add_enabled(can_act, egui::Button::new(lbl).small()).clicked() {
                                 let action = if is_active { "stop" } else { "start" };
                                 let script = format!("systemctl {} {}", action, util::shq(&name));
                                 action_cmd = Some(("services".into(), script, true));
                             }
                         }
-                        if ui.add_enabled(self.action_enabled(), egui::Button::new(t("Log")).small()).clicked() {
+                        if ui.add_enabled(can_act, egui::Button::new(t("Log")).small()).clicked() {
                             let script = format!("journalctl -u {} -n 50 --no-pager", util::shq(&name));
                             action_cmd = Some(("services".into(), script, false));
                         }
@@ -243,10 +243,10 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             let n = self.svc_selected.iter().filter(|x| visible_names.contains(*x)).count();
-            if ui.add_enabled(n > 0 && self.action_enabled(), egui::Button::new(tf("Avvia selezionati ({})", &[&n.to_string()]))).clicked() {
+            if ui.add_enabled(n > 0 && can_act, egui::Button::new(tf("Avvia selezionati ({})", &[&n.to_string()]))).clicked() {
                 bulk_action = Some("start");
             }
-            if ui.add_enabled(n > 0 && self.action_enabled(), egui::Button::new(tf("Ferma selezionati ({})", &[&n.to_string()]))).clicked() {
+            if ui.add_enabled(n > 0 && can_act, egui::Button::new(tf("Ferma selezionati ({})", &[&n.to_string()]))).clicked() {
                 bulk_action = Some("stop");
             }
             if ui.small_button(t("Deseleziona tutto")).clicked() {

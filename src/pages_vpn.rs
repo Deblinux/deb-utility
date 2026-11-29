@@ -140,7 +140,7 @@ impl App {
                     prog.finish(t("Completato"));
                 });
             }
-            if ui.button(t("🔄 Ricarica VPN")).clicked() {
+            if ui.add_enabled(self.action_enabled(), egui::Button::new(t("🔄 Ricarica VPN"))).clicked() {
                 self.load_vpn(ctx);
             }
             if self.busy {
@@ -171,7 +171,13 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let name_q = util::shq(&v.name);
                         if v.active {
-                            if ui.add(egui::Button::new(t("Disconnetti")).fill(ui::BAD)).clicked() {
+                            if ui
+                                .add_enabled(
+                                    self.action_enabled(),
+                                    egui::Button::new(t("Disconnetti")).fill(ui::BAD),
+                                )
+                                .clicked()
+                            {
                                 let script = if v.kind == "WireGuard" {
                                     format!("wg-quick down {name_q}")
                                 } else {
@@ -184,7 +190,7 @@ impl App {
                                 }));
                             }
                         } else {
-                            if ui::primary_button(ui, t("Connetti"), true).clicked() {
+                            if ui::primary_button(ui, t("Connetti"), self.action_enabled()).clicked() {
                                 let script = if v.kind == "WireGuard" {
                                     format!("wg-quick up {name_q}")
                                 } else {
@@ -208,6 +214,5 @@ impl App {
         // Lettura in background: `nmcli` può bloccarsi se NetworkManager è
         // occupato e non va eseguita sul thread della UI.
         self.bg(ctx, |ch| ch.send(Msg::Vpns(read_vpns())));
-        ctx.request_repaint();
     }
 }

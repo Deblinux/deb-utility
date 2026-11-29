@@ -22,22 +22,39 @@ const TIMEOUT_SECS: &str = "4";
 fn tag_name(body: &str) -> Option<String> {
     let key = "\"tag_name\"";
     let after_key = &body[body.find(key)? + key.len()..];
-    let after_colon = &after_key[after_key.find(':')? + 1..];
-    let value = after_colon.trim_start();
-    if !value.starts_with('"') {
-        return None;
+    // Il valore deve seguire i due punti della coppia chiave/valore: cercare
+    // il primo `:` qualsiasi poteva arrivare da un campo successivo.
+    let value = after_key.trim_start().strip_prefix(':')?.trim_start();
+    let value = value.strip_prefix('"')?;
+    let mut tag = String::new();
+    let mut escaped = false;
+    for c in value.chars() {
+        if escaped {
+            tag.push(c);
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            break;
+        } else {
+            tag.push(c);
+        }
     }
-    let tag = value[1..].split('"').next()?.trim().to_string();
-    if tag.is_empty() || tag.len() > 64 {
+    if escaped || tag.is_empty() || tag.len() > 64 {
         return None;
     }
     Some(tag)
 }
 
-/// Confronta due versioni per componenti numeriche (ignora `v` e suffissi come `-rc1`).
+/// Confronta due versioni per componenti numeriche (ignora prefissi come `v`
+/// e suffissi come `-rc1`).
 fn newer(latest: &str, current: &str) -> bool {
     fn parts(v: &str) -> Vec<u64> {
-        let v = v.trim().trim_start_matches(|c: char| c == 'v' || c == 'V');
+        let v = v.trim();
+        // I tag GitHub possono avere prefissi (`v`, `release-`, nome del
+        // progetto): si confronta la prima sequenza di componenti numeriche.
+        let start = v.find(|c: char| c.is_ascii_digit()).unwrap_or(v.len());
+        let v = &v[start..];
         let core = v
             .split(|c: char| !c.is_ascii_digit() && c != '.')
             .next()
@@ -83,5 +100,42 @@ pub fn check_available_update() -> Option<String> {
         Some(found)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tag_name_legge_il_valore_della_risposta_github() {
+        let body = r#"{"tag_name": "v0.4.0", "draft": false}"#;
+        assert_eq!(tag_name(body).as_deref(), Some("v0.4.0"));
+    }
+
+    #[test]
+    fn tag_name_rifiuta_valori_non_validi() {
+        assert_eq!(tag_name(r#"{"tag_name": null}"#), None);
+        assert_eq!(tag_name(r#"{"tag_name": ""}"#), None);
+        assert_eq!(tag_name("risposta senza campo"), None);
+        let lungo = format!(r#"{{"tag_name": "{}"}}"#, "a".repeat(65));
+        assert_eq!(tag_name(&lungo), None);
+    }
+
+    #[test]
+    fn tag_name_gestisce_virgolette_escape() {
+        let body = r#"{"tag_name": "v1.0\"beta"}"#;
+        assert_eq!(tag_name(body).as_deref(), Some("v1.0\"beta"));
+    }
+
+    #[test]
+    fn confronto_versioni_ignora_prefissi_e_suffissi() {
+        assert!(newer("v0.4.0", "0.3.0"));
+        assert!(newer("release-0.4.0", "0.3.0"));
+        assert!(newer("1.2.3-rc1", "1.2.2"));
+        assert!(newer("1.10.0", "1.9.9"));
+        assert!(!newer("v0.3.0", "0.3.0"));
+        assert!(!newer("0.3.0", "0.4.0"));
+        assert!(!newer("1.2.3", "1.2.3-rc1"));
     }
 }

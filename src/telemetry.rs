@@ -27,7 +27,7 @@ pub fn scan_telemetry_daemons() -> Vec<TelemetryItem> {
         let check = Command::new("systemctl")
             .args(["is-active", svc])
             .output();
-        
+
         let is_running = match check {
             Ok(out) => String::from_utf8_lossy(&out.stdout).trim() == "active",
             Err(_) => false,
@@ -90,7 +90,15 @@ pub fn disable_service(service_name: &str) -> bool {
         return false;
     }
     let q = crate::util::shq(name);
-    let script = format!("systemctl stop {q} && systemctl disable {q}");
+    // Un servizio già fermato non deve far fallire la disattivazione: fermiamo
+    // solo ciò che è attivo, poi consideriamo riuscita anche l'unità ormai non
+    // più abilitata (o non più presente) sul sistema.
+    let script = format!(
+        "if systemctl is-active --quiet {q} 2>/dev/null; then \
+         systemctl stop {q} || exit 1; \
+         fi; \
+         systemctl disable {q} 2>/dev/null || ! systemctl is-enabled --quiet {q} 2>/dev/null"
+    );
     let (ok, _) = crate::util::run_shell(&script, true);
     ok
 }

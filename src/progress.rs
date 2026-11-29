@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 const EMIT_INTERVAL: Duration = Duration::from_millis(40);
 /// Uno scarto inferiore non aggiorna la barra (rumore visivo).
 const MIN_FRACTION_CHANGE: f32 = 0.005;
-/// Per quanto temporesta visibile la barra dopo il completamento.
+/// Per quanto tempo resta visibile la barra dopo il completamento.
 const KEEP_VISIBLE: Duration = Duration::from_secs(4);
 const MAX_DETAIL: usize = 180;
 
@@ -60,6 +60,7 @@ impl Progress {
 
     pub fn percent(&self) -> Option<u32> {
         self.fraction
+            .filter(|f| f.is_finite())
             .map(|f| (f.clamp(0.0, 1.0) * 100.0).round() as u32)
     }
 
@@ -134,7 +135,7 @@ impl ProgressReporter {
         if total == 0 {
             self.status(detail);
         } else {
-            self.set(current as f32 / total as f32, detail);
+            self.set(current.min(total) as f32 / total as f32, detail);
         }
     }
 

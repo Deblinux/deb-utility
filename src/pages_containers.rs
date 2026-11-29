@@ -1,6 +1,8 @@
 use crate::i18n::t;
 use crate::{ui, util, App};
 use eframe::egui;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
 #[derive(Clone)]
 pub struct Container {
@@ -9,6 +11,13 @@ pub struct Container {
     pub image: String,
     pub status: String,
     pub running: bool,
+}
+
+static CONTAINER_CACHE: LazyLock<Mutex<HashMap<String, Vec<Container>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn container_cache() -> std::sync::MutexGuard<'static, HashMap<String, Vec<Container>>> {
+    CONTAINER_CACHE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub fn read_containers(runtime: &str) -> Vec<Container> {
@@ -30,6 +39,28 @@ pub fn read_containers(runtime: &str) -> Vec<Container> {
     list
 }
 
+/// Rilegge lo stato e lo memorizza: la UI non chiama più la CLI a ogni frame.
+fn refresh_containers(runtime: &str) -> Vec<Container> {
+    let list = read_containers(runtime);
+    container_cache().insert(runtime.to_string(), list.clone());
+    list
+}
+
+fn cached_containers(runtime: &str) -> Vec<Container> {
+    container_cache()
+        .get(runtime)
+        .cloned()
+        .unwrap_or_else(|| refresh_containers(runtime))
+}
+
+/// Aggiorna la cache al termine di un'azione che modifica i container.
+fn job_with_refresh(runtime: &'static str, job: crate::Job) -> crate::Job {
+    Box::new(move |ch| {
+        job(ch);
+        refresh_containers(runtime);
+    })
+}
+
 impl App {
     pub(crate) fn ui_containers(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui::title(ui, t("Manager Container (Docker / Podman)"));
@@ -49,18 +80,21 @@ impl App {
         ui::card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("{}: {}", t("Motore in uso"), runtime));
+                if ui.add_enabled(self.action_enabled(), egui::Button::new(t("🔄 Ricarica elenco"))).clicked() {
+                    refresh_containers(runtime);
+                }
                 if ui::primary_button(ui, t("🧹 Pulisci spazio container (Prune)"), self.action_enabled()).clicked() {
                     let script = format!("{runtime} system prune -af --volumes");
                     self.confirm = Some((
                         t("Eliminare tutti i container fermi, volumi e immagini orfane non utilizzate?").into(),
-                        crate::cmd_job("containers", script, false),
+                        job_with_refresh(runtime, crate::cmd_job("containers", script, false)),
                     ));
                 }
             });
         });
         ui.add_space(3.0);
 
-        let containers = read_containers(runtime);
+        let containers = cached_containers(runtime);
         if containers.is_empty() {
             ui::card(ui, |ui| {
                 ui.label(t("Nessun container trovato su questo host."));
@@ -76,15 +110,17 @@ impl App {
                         let id_q = util::shq(&c.id);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if c.running {
-                                if ui::danger_button(ui, t("Arresta"), true).clicked() {
-                                    self.spawn(ctx, crate::cmd_job("containers", format!("{runtime} stop {id_q}"), false));
+                                if ui::danger_button(ui, t("Arresta"), self.action_enabled()).clicked() {
+                                    let job = crate::cmd_job("containers", format!("{runtime} stop {id_q}"), false);
+                                    self.spawn(ctx, job_with_refresh(runtime, job));
                                 }
                             } else {
-                                if ui::primary_button(ui, t("Avvia"), true).clicked() {
-                                    self.spawn(ctx, crate::cmd_job("containers", format!("{runtime} start {id_q}"), false));
+                                if ui::primary_button(ui, t("Avvia"), self.action_enabled()).clicked() {
+                                    let job = crate::cmd_job("containers", format!("{runtime} start {id_q}"), false);
+                                    self.spawn(ctx, job_with_refresh(runtime, job));
                                 }
                             }
-                            if ui.button(t("Log")).clicked() {
+                            if ui.add_enabled(self.action_enabled(), egui::Button::new(t("Log"))).clicked() {
                                 self.spawn(ctx, crate::cmd_job("containers", format!("{runtime} logs --tail 80 {id_q}"), false));
                             }
                         });

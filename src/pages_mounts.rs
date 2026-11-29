@@ -1,7 +1,9 @@
 use crate::i18n::t;
 use crate::{ui, util, App, Msg};
 use eframe::egui;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Debug)]
 pub struct MountEntry {
@@ -102,6 +104,41 @@ pub fn read_mounts() -> Vec<MountEntry> {
     list
 }
 
+/// Nome utente da inserire nelle opzioni di mount: niente virgole (separano
+/// le opzioni), spazi, quote o caratteri di controllo.
+fn sanitize_username(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@'))
+        .take(128)
+        .collect()
+}
+
+fn tool_cache() -> &'static Mutex<HashMap<&'static str, bool>> {
+    static CACHE: OnceLock<Mutex<HashMap<&'static str, bool>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Verifica il tool una sola volta per processo: `ui_network_shares` non deve
+/// lanciare `sh -c command -v ...` a ogni frame.
+fn have_tool(tool: &'static str) -> bool {
+    if let Ok(cache) = tool_cache().lock() {
+        if let Some(ok) = cache.get(tool).copied() {
+            return ok;
+        }
+    }
+    refresh_tool(tool)
+}
+
+/// Rivaluta un tool dopo un'installazione, aggiornando la cache.
+fn refresh_tool(tool: &'static str) -> bool {
+    let ok = util::run_shell(&format!("command -v {} >/dev/null 2>&1", util::shq(tool)), false).0;
+    if let Ok(mut cache) = tool_cache().lock() {
+        cache.insert(tool, ok);
+    }
+    ok
+}
+
 fn sanitize_folder_name(raw: &str) -> String {
     let cleaned: String = raw
         .trim()
@@ -129,16 +166,16 @@ impl App {
     }
 
     pub(crate) fn ui_mounts(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::title(ui, "Dischi, USB e Condivisioni di Rete");
+        ui::title(ui, t("Dischi, USB e Condivisioni di Rete"));
         ui::hint(
             ui,
-            "Monta o smonta in sicurezza chiavette USB, partizioni e cartelle di rete (SMB, NFS o SSHFS) senza usare il terminale.",
+            t("Monta o smonta in sicurezza chiavette USB, partizioni e cartelle di rete (SMB, NFS o SSHFS) senza usare il terminale."),
         );
 
         ui::sub_tabs(
             ui,
             &mut self.sub,
-            &["Dischi e USB", "Condivisioni di rete (SMB / NFS / SSHFS)"],
+            &[t("Dischi e USB"), t("Condivisioni di rete (SMB / NFS / SSHFS)")],
         );
 
         match self.sub {
@@ -149,7 +186,7 @@ impl App {
 
     fn ui_local_mounts(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui::card(ui, |ui| {
-            ui::section(ui, "💾", "Dischi e USB", "Gestisci montaggio e smontaggio sicuro dei dispositivi");
+            ui::section(ui, "💾", t("Dischi e USB"), t("Gestisci montaggio e smontaggio sicuro dei dispositivi"));
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(self.action_enabled(), egui::Button::new(t("🔄 Aggiorna dispositivi"))).clicked() {
                     self.load_mounts(ctx);
@@ -234,7 +271,7 @@ impl App {
         }
 
         ui::card(ui, |ui| {
-            ui::section(ui, "▣", "Output", "Risultato delle operazioni di montaggio");
+            ui::section(ui, "▣", t("Output"), t("Risultato delle operazioni di montaggio"));
             self.show_out(ui, "mounts", 180.0);
         });
     }
@@ -243,10 +280,10 @@ impl App {
         let kind = self.mounts_state.share_kind;
         let tool = kind.required_tool();
         let pkg = kind.apt_package();
-        let have_tool = util::run_shell(&format!("command -v {} >/dev/null 2>&1", util::shq(tool)), false).0;
+        let tool_present = have_tool(tool);
 
         ui::card(ui, |ui| {
-            ui::section(ui, "🔗", "Condivisioni di rete", "Configura e monta SMB, NFS o SSHFS");
+            ui::section(ui, "🔗", t("Condivisioni di rete"), t("Configura e monta SMB, NFS o SSHFS"));
             ui.label(egui::RichText::new(t("Tipo di condivisione")).strong());
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
@@ -255,7 +292,7 @@ impl App {
                 ui.selectable_value(&mut self.mounts_state.share_kind, NetShareKind::Sshfs, "SSHFS");
             });
 
-            if !have_tool {
+            if !tool_present {
                 ui.add_space(4.0);
                 ui.colored_label(
                     ui::semantic_text(ui::WARN),
@@ -266,15 +303,16 @@ impl App {
                     ),
                 );
                 let install_script = format!("apt-get update && apt-get install -y {}", util::shq(pkg));
-                self.run_btn(
-                    ui,
-                    ctx,
-                    t("Installa supporto condivisione"),
-                    "mounts",
-                    &install_script,
-                    true,
-                    None,
-                );
+                if ui
+                    .add_enabled(self.action_enabled(), egui::Button::new(t("Installa supporto condivisione")))
+                    .clicked()
+                {
+                    self.spawn(ctx, move |ch| {
+                        crate::cmd_job("mounts", install_script, true)(ch);
+                        // Rivaluta il tool solo dopo l'installazione, non a ogni frame.
+                        refresh_tool(tool);
+                    });
+                }
             }
 
             ui.add_space(4.0);
@@ -322,8 +360,8 @@ impl App {
 
             let host_clean = self.mounts_state.host.trim().to_string();
             let rem_clean = self.mounts_state.remote_path.trim().trim_start_matches('/').to_string();
-            let user_clean = self.mounts_state.username.trim().to_string();
-            let valid = !host_clean.is_empty() && !rem_clean.is_empty() && have_tool;
+            let user_clean = sanitize_username(&self.mounts_state.username);
+            let valid = !host_clean.is_empty() && !rem_clean.is_empty() && tool_present;
 
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {

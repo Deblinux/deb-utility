@@ -1,6 +1,7 @@
 use crate::i18n::{t, tf};
 use crate::{ui, App};
 use eframe::egui;
+use std::sync::OnceLock;
 
 /// (titolo, spiegazione, avvertenza: stringa vuota se non serve)
 type Entry = (&'static str, &'static str, &'static str);
@@ -368,6 +369,66 @@ const GUIDE: &[(&str, &[Entry])] = &[
 ];
 // GUIDE-END
 
+/// Testi già tradotti e relativi minimi in minuscolo: la guida viene
+/// attraversata a ogni frame, quindi tradurre e abbassare di caso le stesse
+/// stringhe più volte era superfluo. La cache è per lingua, perché `t` dipende
+/// dalla lingua selezionata in `i18n`.
+struct CachedEntry {
+    title: &'static str,
+    body: &'static str,
+    warning: &'static str,
+    title_lc: String,
+    body_lc: String,
+    warning_lc: String,
+}
+
+struct CachedGroup {
+    name: &'static str,
+    entries: Vec<CachedEntry>,
+}
+
+fn build_cached_guide() -> Vec<CachedGroup> {
+    GUIDE
+        .iter()
+        .map(|(group, entries)| CachedGroup {
+            name: t(*group),
+            entries: entries
+                .iter()
+                .map(|e| {
+                    let title = t(e.0);
+                    let body = t(e.1);
+                    // Una voce senza avvertenza non deve produrre una stringa
+                    // tradotta (né un minimo) fittizia.
+                    let warning = if e.2.is_empty() { "" } else { t(e.2) };
+                    CachedEntry {
+                        title,
+                        body,
+                        warning,
+                        title_lc: title.to_lowercase(),
+                        body_lc: body.to_lowercase(),
+                        warning_lc: if warning.is_empty() {
+                            String::new()
+                        } else {
+                            warning.to_lowercase()
+                        },
+                    }
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn cached_guide() -> &'static Vec<CachedGroup> {
+    static CACHE: OnceLock<Vec<OnceLock<Vec<CachedGroup>>>> = OnceLock::new();
+    let slots = CACHE.get_or_init(|| {
+        (0..crate::i18n::langs().len())
+            .map(|_| OnceLock::new())
+            .collect()
+    });
+    let lang = crate::i18n::lang();
+    slots[lang].get_or_init(build_cached_guide)
+}
+
 impl App {
     pub(crate) fn ui_guide(&mut self, ui: &mut egui::Ui) {
         ui::title(ui, t("Guida di DebUtility"));
@@ -389,33 +450,37 @@ impl App {
 
         let q = self.guide_filter.trim().to_lowercase();
         let searching = !q.is_empty();
-        let hit = |e: &Entry| -> bool {
-            !searching
-                || t(e.0).to_lowercase().contains(&q)
-                || t(e.1).to_lowercase().contains(&q)
-                || t(e.2).to_lowercase().contains(&q)
-        };
-
         let mut shown = 0;
-        for (group, entries) in GUIDE.iter() {
-            let hits: Vec<&Entry> = entries.iter().filter(|e| hit(e)).collect();
+        // Una sola ricerca nella cache per lingua: niente traduzioni o
+        // conversioni in minuscolo ripetute a ogni frame né durante il render.
+        for group in cached_guide() {
+            let hits: Vec<&CachedEntry> = group
+                .entries
+                .iter()
+                .filter(|e| {
+                    !searching
+                        || e.title_lc.contains(&q)
+                        || e.body_lc.contains(&q)
+                        || e.warning_lc.contains(&q)
+                })
+                .collect();
             if hits.is_empty() {
                 continue;
             }
             ui.add_space(5.0);
-            ui.label(egui::RichText::new(t(*group)).size(14.0).strong().color(ui::text_dim()));
+            ui.label(egui::RichText::new(group.name).size(14.0).strong().color(ui::text_dim()));
             ui.add_space(2.0);
             for e in hits {
                 shown += 1;
                 ui::card(ui, |ui| {
-                    egui::CollapsingHeader::new(egui::RichText::new(t(e.0)).strong().size(19.0))
+                    egui::CollapsingHeader::new(egui::RichText::new(e.title).strong().size(19.0))
                         .open(if searching { Some(true) } else { None })
                         .show(ui, |ui| {
-                            ui.label(egui::RichText::new(t(e.1)).size(17.0));
-                            if !e.2.is_empty() {
+                            ui.label(egui::RichText::new(e.body).size(17.0));
+                            if !e.warning.is_empty() {
                                 ui.add_space(2.0);
                                 ui.label(
-                                    egui::RichText::new(format!("{}: {}", t("Attenzione"), t(e.2)))
+                                    egui::RichText::new(format!("{}: {}", t("Attenzione"), e.warning))
                                         .color(ui::semantic_text(ui::WARN)),
                                 );
                             }

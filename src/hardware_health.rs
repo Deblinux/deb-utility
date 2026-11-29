@@ -146,55 +146,78 @@ fn scan_storage() -> Vec<StorageHealthInfo> {
             let mut temp_celsius = None;
 
             if let Ok(output) = Command::new("smartctl")
-                .args(["-A", "-j", &dev_path])
+                .args(["-A", "-j", "--", &dev_path])
                 .output()
             {
                 if let Ok(json_str) = String::from_utf8(output.stdout) {
-                    // Parsing usura (comune su NVMe e alcuni SSD moderni)
-                    if let Some(pos) = json_str.find("\"percentage_used\":") {
-                        let sub = &json_str[pos + 18..];
-                        if let Some(val) = sub
-                            .split(|c: char| !c.is_ascii_digit())
-                            .find(|s| !s.is_empty())
-                        {
-                            wear_level = val.parse::<u8>().ok();
+                    // Estrae il primo numero dopo una chiave JSON senza slice con offset fissi.
+                    let number_after = |key: &str, json: &str| -> Option<String> {
+                        let pos = json.find(key)?;
+                        let rest = json.get(pos + key.len()..)?;
+                        let value = rest.trim_start().strip_prefix(':')?.trim_start();
+                        value
+                            .split(|c: char| !(c.is_ascii_digit() || c == '-' || c == '.'))
+                            .find(|s| s.chars().any(|c| c.is_ascii_digit()))
+                            .map(str::to_string)
+                    };
+                    // Isola l'oggetto annidato di una chiave, per non leggere campi di altri blocchi.
+                    fn object_after<'a>(key: &str, json: &'a str) -> Option<&'a str> {
+                        let pos = json.find(key)?;
+                        let rest = json.get(pos + key.len()..)?;
+                        let start = rest.find('{')?;
+                        let tail = rest.get(start..)?;
+                        let mut depth = 0usize;
+                        for (i, c) in tail.char_indices() {
+                            match c {
+                                '{' => depth += 1,
+                                '}' if depth > 0 => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        return tail.get(..=i);
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
+                        None
                     }
-                    // Ore di attività
-                    if let Some(pos) = json_str.find("\"power_on_time\":") {
-                        let sub = &json_str[pos..];
-                        if let Some(h_pos) = sub.find("\"hours\":") {
-                            let h_sub = &sub[h_pos + 8..];
-                            if let Some(val) = h_sub
-                                .split(|c: char| !c.is_ascii_digit())
-                                .find(|s| !s.is_empty())
-                            {
-                                power_on_hours = val.parse::<u64>().ok();
+
+                    // Usura (0-100%)
+                    if let Some(val) = number_after("\"percentage_used\":", &json_str) {
+                        if let Ok(w) = val.parse::<u8>() {
+                            if w <= 100 {
+                                wear_level = Some(w);
                             }
                         }
                     }
-                    // Terabyte scritti (TBW)
-                    if let Some(pos) = json_str.find("\"data_units_written\":") {
-                        let sub = &json_str[pos + 21..];
-                        if let Some(val) = sub
-                            .split(|c: char| !c.is_ascii_digit())
-                            .find(|s| !s.is_empty())
-                        {
-                            if let Ok(units) = val.parse::<f64>() {
-                                data_written_tb = Some((units * 512_000.0) / 1_000_000_000_000.0);
+                    // Ore di attività (limite prudenziale: 10 milioni di ore)
+                    if let Some(scope) = object_after("\"power_on_time\":", &json_str) {
+                        if let Some(val) = number_after("\"hours\":", scope) {
+                            if let Ok(h) = val.parse::<u64>() {
+                                if h <= 10_000_000 {
+                                    power_on_hours = Some(h);
+                                }
                             }
                         }
                     }
-                    // Temperatura
-                    if let Some(pos) = json_str.find("\"temperature\":") {
-                        let sub = &json_str[pos..];
-                        if let Some(c_pos) = sub.find("\"current\":") {
-                            let c_sub = &sub[c_pos + 10..];
-                            if let Some(val) = c_sub
-                                .split(|c: char| !c.is_ascii_digit())
-                                .find(|s| !s.is_empty())
-                            {
-                                temp_celsius = val.parse::<i32>().ok();
+                    // Terabyte scritti (TBW): solo valori finiti e non negativi
+                    if let Some(val) = number_after("\"data_units_written\":", &json_str) {
+                        if let Ok(units) = val.parse::<f64>() {
+                            if units.is_finite() && units >= 0.0 {
+                                let tbw = (units * 512_000.0) / 1_000_000_000_000.0;
+                                if tbw <= 1_000_000.0 {
+                                    data_written_tb = Some(tbw);
+                                }
+                            }
+                        }
+                    }
+                    // Temperatura: solo valori plausibili per un disco
+                    if let Some(scope) = object_after("\"temperature\":", &json_str) {
+                        if let Some(val) = number_after("\"current\":", scope) {
+                            if let Ok(temp) = val.parse::<i32>() {
+                                if (0..=120).contains(&temp) {
+                                    temp_celsius = Some(temp);
+                                }
                             }
                         }
                     }
