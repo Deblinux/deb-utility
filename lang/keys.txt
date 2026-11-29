@@ -448,8 +448,8 @@ Analisi di {}
 Spazio totale rilevato: {}
 {} file · {} cartelle · {} errori
 File in modifica: {}
-Argomento non valido: {}
 Impossibile salvare lo stato della pulizia: {}
+Argomento non valido: {}
 Categoria non valida in --include/--exclude: {}
 Categorie disponibili: {}
 Qui elimini i file che non servono più (cache, file temporanei, cestino...) per liberare spazio. Spunta le voci che vuoi pulire, premi «Analizza» per vedere quanto spazio recuperi e poi «Pulisci selezionati».
@@ -520,12 +520,21 @@ Informazioni
 ✔ Esportato /etc/apt/sources.list.
 ✔ Esportati lanciatori (.desktop), autostart e configurazioni Window Manager.
 ⚠ Alcune configurazioni desktop non sono state esportate.
+Anteprima delle modifiche (non è stato cambiato nulla)
+Anteprima in sola lettura: nessuna modifica su disco.
+Anteprima visiva del menu GRUB
+Avvio automatico...
+↑/↓ per selezionare · Invio per avviare
+Voci lette da /boot/grub/grub.cfg
+Voci standard Debian (grub.cfg non leggibile)
+Confronto parametri
 Prima
 Dopo
 Parametri aggiunti
 Parametri rimossi
 Riga di comando del kernel attuale
 Riga di comando dopo il riavvio
+Suggerimenti in base all'hardware:
 In hold: 
 Occupato
 Modifica repository in corso...
@@ -566,7 +575,6 @@ vm.swappiness
 Applica swappiness
 GRUB è il programma che parte per primo e avvia Debian. I «parametri di avvio» sono opzioni passate al sistema quando si accende. Usa «Anteprima» per vedere cosa cambierebbe prima di salvare; se non sei sicuro, non modificare nulla.
 Parametri di avvio (GRUB_CMDLINE_LINUX_DEFAULT):
-Suggerimenti in base all'hardware:
 Caratteri non ammessi nei parametri.
 💾 Salva e aggiorna GRUB
 Salvare i parametri e rigenerare GRUB? Verrà creato un backup in /etc/default/grub.debutility.bak.
@@ -574,7 +582,6 @@ Anteprima
 Aggiorna GRUB
 ↩ Ripristina backup
 Ripristinare /etc/default/grub dal backup debutility.bak e aggiornare GRUB?
-Anteprima delle modifiche (non è stato cambiato nulla)
 Strumenti di emergenza per quando qualcosa smette di funzionare: riavviano audio e rete, ricostruiscono il menu di avvio (GRUB) o ripristinano Flathub. Usali solo se hai un problema preciso.
 🔊 Riavvia audio
 🌐 Riavvia rete
@@ -657,7 +664,6 @@ Repository Manager
 Programmi all'avvio
 Estensioni desktop
 Rete (USB)
-nome file non valido
 ▶ Rilevo l'hardware...
 Percorso non valido
 Rileva le applicazioni AppImage in ~/Applications, ~/AppImages o ~/.local/bin e le integra nel menu delle applicazioni di sistema.
@@ -1368,9 +1374,9 @@ File salvato correttamente (copia precedente in .bak).
 Salvataggio fallito o autorizzazione negata.
 Caricato con successo: {}
 Errore di lettura: {}
+Sintassi fstab non valida! {}
 Errore creazione file temporaneo: {}
 Errore scrittura file temporaneo: {}
-Sintassi fstab non valida! {}
 Impossibile validare fstab (mount non disponibile): {}
 Salvataggio fallito: {}
 Errore esecuzione pkexec: {}
