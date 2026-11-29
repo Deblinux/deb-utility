@@ -1,23 +1,47 @@
 #!/usr/bin/env python3
-"""Estrae dai sorgenti tutte le stringhe traducibili (chiavi italiane) e le scrive in lang/keys.txt."""
-import re, glob, sys
+"""Estrae dai sorgenti tutte le stringhe traducibili (chiavi italiane) e le scrive in lang/keys.txt.
+
+I percorsi sono relativi alla radice del progetto, individuata dalla posizione dello
+script: così il tool funziona da qualsiasi cartella. Le chiavi che non compaiono come
+letterali nei pattern qui sotto stanno in lang/extra_keys.txt (unici punti di
+manutenzione), mentre l'elenco delle lingue non interessa questo script: è in
+lang/langs.tsv ed è letto da tools/build_strings.py e src/i18n.rs.
+"""
+import re, glob
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
 
 LIT = r'"((?:[^"\\]|\\.)*)"'
+
+
 def unesc(s):
     return s.replace('\\"', '"').replace("\\'", "'").replace('\\\\', '\\')
 
+
+def read(rel):
+    return (ROOT / rel).read_text(encoding='utf-8')
+
+
 keys = []
+
+
 def add(k):
     k = unesc(k)
+    # `("services".into(), ...)` in pages_services.rs è un tag della coda
+    # operazioni, non un'etichetta visibile: non deve diventare una chiave i18n.
+    if k == 'services':
+        return
     if k and k not in keys and re.search(r'[A-Za-zÀ-ÿ]{2,}|^n/d$', k):
         keys.append(k)
 
-files = sorted(glob.glob('src/*.rs'))
+
+files = sorted(glob.glob(str(ROOT / 'src' / '*.rs')))
 for fn in files:
     if fn.endswith('i18n.rs'):
         continue
-    s = open(fn).read()
-    for m in re.finditer(r'\btr?\(' + LIT + r'\)', s):
+    s = Path(fn).read_text(encoding='utf-8')
+    for m in re.finditer(r'\btr?\(\s*' + LIT + r'\s*,?\s*\)', s):
         add(m.group(1))
     for m in re.finditer(r'\btf\(\s*' + LIT, s):
         add(m.group(1))
@@ -25,7 +49,16 @@ for fn in files:
         add(m.group(1))
     for m in re.finditer(r'ui::title\(ui, ' + LIT, s):
         add(m.group(1))
-    for m in re.finditer(r'sub_tabs\(\s*ui,\s*&mut self\.sub,\s*&\[(.*?)\]\s*,?\s*\)', s, re.S):
+    for helper in ('title_compact', 'title_balanced'):
+        for m in re.finditer(r'ui::' + helper + r'\(\s*ui\s*,\s*' + LIT, s):
+            add(m.group(1))
+    for m in re.finditer(r'ui::section(?:_compact)?\(\s*ui\s*,\s*' + LIT + r'\s*,\s*' + LIT + r'\s*,\s*' + LIT, s):
+        add(m.group(2)); add(m.group(3))
+    for m in re.finditer(r'ui::kpi_card(?:_compact)?\(\s*ui\s*,\s*' + LIT + r'\s*,\s*[^,]+,\s*' + LIT, s):
+        add(m.group(2))
+    # Il campo di stato può avere qualsiasi nome (per esempio
+    # `self.restore_history_kind` nella cronologia unificata).
+    for m in re.finditer(r'sub_tabs\(\s*ui,\s*&mut self\.\w+,\s*&\[(.*?)\]\s*,?\s*\)', s, re.S):
         for l in re.finditer(LIT, m.group(1)):
             add(l.group(1))
     for m in re.finditer(r'ui::gauge\(\s*ui,\s*[^,]+,\s*' + LIT, s):
@@ -38,32 +71,33 @@ for fn in files:
         add(m.group(1))
     for m in re.finditer(r'\(\s*' + LIT + r'\.into\(\),', s):
         add(m.group(1))
-    for m in re.finditer(r'\(\s*' + LIT + r'\.into\(\)', s):
+    # `Err("...".into())` sono messaggi d'errore interni, non etichette visibili.
+    for m in re.finditer(r'(?<!Err)\(\s*' + LIT + r'\.into\(\)', s):
         add(m.group(1))
 
-s = open('src/main.rs').read()
+s = read('src/main.rs')
 for m in re.finditer(r'^\s*\(\s*"([A-ZÀ-Ú ]+)",', s, re.M):
     add(m.group(1))
-s = open('src/cleaner.rs').read()
+s = read('src/cleaner.rs')
 for m in re.finditer(r'mk\(Kind::\w+,\s*' + LIT + r',\s*' + LIT, s):
     add(m.group(1)); add(m.group(2))
-s = open('src/health.rs').read()
+s = read('src/health.rs')
 for m in re.finditer(r'mk\(\s*' + LIT + r',\s*Status::\w+,\s*' + LIT, s):
     add(m.group(1)); add(m.group(2))
 for m in re.finditer(r'mk\(\s*' + LIT + r',', s):
     add(m.group(1))
-s = open('src/pages_admin.rs').read()
+s = read('src/pages_admin.rs')
 for m in re.finditer(r'push_prop\(\s*&mut props,\s*' + LIT + r',\s*' + LIT, s):
     add(m.group(2))
-s = open('src/info.rs').read()
+s = read('src/info.rs')
 for m in re.finditer(r'\(\s*' + LIT + r',\s*"(?:sys_vendor|product_name|board_name|bios_vendor|bios_version|bios_date)"\)', s):
     add(m.group(1))
-s = open('src/pages_sys.rs').read()
+s = read('src/pages_sys.rs')
 a = s.index('fn describe_disk'); b = s.index('fn disk_label')
 for m in re.finditer(LIT, s[a:b]):
     if ' ' in m.group(1) or m.group(1).startswith(('SSD', 'HDD', 'Disco', 'Tipo', 'Scheda')):
         add(m.group(1))
-s = open('src/pages_clean.rs').read()
+s = read('src/pages_clean.rs')
 for blk in re.finditer(r'const SERVICES.*?\];', s, re.S):
     for l in re.finditer(LIT, blk.group(0)):
         add(l.group(1))
@@ -73,24 +107,28 @@ for blk in re.finditer(r'let profiles.*?\n        \];', s, re.S):
             add(l.group(1))
 for l in re.finditer(r'\(\s*' + LIT + r',\s*format!\(', s):
     add(l.group(1))
-for k in ['Cartelle vuote', "Cartelle che non contengono nulla. Eliminarle non fa perdere dati e rende l'archivio più ordinato.", 'File vuoti (0 byte)', 'File che non contengono dati. Spesso sono residui di operazioni interrotte.', "Attenzione: alcuni programmi usano file vuoti di proposito. Controlla l'elenco e deseleziona quelli che vuoi tenere.", 'cartelle vuote verranno eliminate definitivamente:', 'file vuoti verranno eliminati definitivamente:', 'Avvio silenzioso', 'Schermata grafica di avvio', 'Utile solo se hai problemi con la grafica', 'Swap compresso in RAM', 'Consigliato con driver NVIDIA proprietario', "Pulizia rapida della cache utente all'avvio", "Per sicurezza DebUtility non salva la password di root: le operazioni privilegiate usano pkexec e il sistema chiede l'autorizzazione tramite la finestra di Polkit."] + ["Performance", "Origine", "In hold: ", " pacchetti rimossi hanno ancora file di configurazione", "Occupato", " — usa la scheda Pulizia per liberare spazio", "In carica", "Scarica", "Carica completa", "Stato sconosciuto", "n/d", "Online", "Offline", "(nessun output)"]:
-    add(k)
 
-s = open('src/timers_state.rs').read()
+# Chiavi visibili che non sono intercettate dai pattern generici (es. stati calcolati).
+for line in read('lang/extra_keys.txt').split('\n'):
+    if line and not line.lstrip().startswith('#'):
+        add(line)
+
+s = read('src/timers_state.rs')
 # Etichette traducibili delle categorie e delle frequenze del Pianificatore.
 for m in re.finditer(r'\(\s*"[^"]+"\s*,\s*"((?:[^"\\]|\\.)*)"\s*,\s*(?:true|false)\s*\)', s):
     add(m.group(1))
 for m in re.finditer(r'\(\s*"[^"]+"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)', s):
     add(m.group(1))
 
-s = open('src/pages_guide.rs').read()
+s = read('src/pages_guide.rs')
 a = s.index('// GUIDE-BEGIN'); b = s.index('// GUIDE-END')
 for m in re.finditer(LIT, s[a:b]):
     add(m.group(1))
-s = open('src/solutions.rs').read()
+s = read('src/solutions.rs')
 if '// SOLUTIONS-BEGIN' in s and '// SOLUTIONS-END' in s:
     a = s.index('// SOLUTIONS-BEGIN'); b = s.index('// SOLUTIONS-END')
     for m in re.finditer(LIT, s[a:b]):
         add(m.group(1))
-open('lang/keys.txt', 'w').write('\n'.join(keys) + '\n')
+
+(ROOT / 'lang' / 'keys.txt').write_text('\n'.join(keys) + '\n', encoding='utf-8')
 print(len(keys), 'chiavi')
