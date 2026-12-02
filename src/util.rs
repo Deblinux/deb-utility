@@ -816,16 +816,27 @@ pub fn set_debutility_tray_autostart(enabled: bool, tray_exec: &Path) -> Result<
         } else {
             Vec::new()
         };
-        // Rimuovi sempre le righe già gestite da DebUtility per evitare duplicati.
+        // Rimuovi sempre le righe già gestite da DebUtility (anche vecchie righe con debutility-tray).
+        let managed_comment = format!("# {}", DEBUTILITY_TRAY_ICEWM_MARKER);
         lines.retain(|line| {
-            !(line.contains("debutility-tray") && line.contains(DEBUTILITY_TRAY_ICEWM_MARKER))
+            !(line.contains(&managed_comment) || line.contains(DEBUTILITY_TRAY_NAME))
         });
         if enabled {
-            lines.push(format!(
-                "{} >/dev/null 2>&1 &  # {}",
+            let tray_line = format!(
+                "{} >/dev/null 2>&1 & # {}",
                 tray_exec.display(),
                 DEBUTILITY_TRAY_ICEWM_MARKER
-            ));
+            );
+            // Inserisci prima dell'ultima riga "exit" / "exit 0" (trim), altrimenti accoda.
+            let exit_idx = lines.iter().rposition(|line| {
+                let t = line.trim();
+                t == "exit" || t == "exit 0"
+            });
+            if let Some(idx) = exit_idx {
+                lines.insert(idx, tray_line);
+            } else {
+                lines.push(tray_line);
+            }
         }
         let new_content = if lines.is_empty() {
             String::new()
@@ -1094,5 +1105,59 @@ mod tests {
          assert!(!content3.contains("DebUtility"));
          assert!(!debutility_tray_enabled());
      }
+
+    #[test]
+    fn icewm_startup_inserisce_riga_prima_di_exit_zero() {
+        let tmp = crate::test_support::TempDir::new("icewm-startup-exit-zero");
+        let mut guard = crate::test_support::EnvGuard::new(&["HOME", "PATH", "XDG_CURRENT_DESKTOP"]);
+        guard.set("HOME", tmp.path.to_str().unwrap());
+        guard.remove("XDG_CURRENT_DESKTOP");
+        std::fs::create_dir_all(tmp.path.join(".icewm")).unwrap();
+
+        let tray_exec = tmp.path.join("debutility-tray");
+        let startup = debutility_tray_icewm_startup_path();
+        // Script con "exit 0" finale, spazi iniziali/finali e una vecchia riga gestita.
+        std::fs::write(
+            &startup,
+            "#!/bin/sh\necho avvio\n/path/old-debutility-tray & # DebUtility\n  exit 0  \n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&startup, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        set_debutility_tray_autostart(true, &tray_exec).unwrap();
+        let content = std::fs::read_to_string(&startup).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 4, "la vecchia riga deve essere sostituita, non duplicata");
+        assert!(
+            lines[2].contains(&tray_exec.display().to_string())
+                && lines[2].contains("# DebUtility"),
+            "la riga della tray deve precedere exit 0: {content:?}"
+        );
+        assert_eq!(lines[3].trim(), "exit 0", "exit 0 deve restare l'ultima riga");
+        assert_eq!(content.matches("# DebUtility").count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&startup).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755, "i permessi di startup vanno preservati");
+        }
+
+        // La disattivazione rimuove solo la riga gestita, senza toccare exit 0.
+        set_debutility_tray_autostart(false, &tray_exec).unwrap();
+        let disabled = std::fs::read_to_string(&startup).unwrap();
+        assert_eq!(disabled.lines().last().unwrap().trim(), "exit 0");
+        assert!(!disabled.contains("# DebUtility"));
+        assert!(!disabled.contains("debutility-tray"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&startup).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755);
+        }
+    }
 
 }
