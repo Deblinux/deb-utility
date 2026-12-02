@@ -65,3 +65,29 @@ File .bak di sistema
 Quarantena
 Disponibile
 Tutti i tipi
+# Tray GTK (src/tray.rs): etichette del menu e stato, usate tramite costanti K_*.
+debutility-tray non disponibile.
+Stato aggiornamenti / sistema
+Controlla ora
+Apri Aggiornamenti
+Apri Fixer
+Apri Pulizia
+Apri DebUtility
+Esci
+APT: controllo non riuscito
+APT: nessun aggiornamento
+APT: {} aggiornamenti ({} di sicurezza)
+APT: {} aggiornamenti
+Flatpak: non installato
+Flatpak: controllo non riuscito
+Flatpak: aggiornato
+Flatpak: {} aggiornamenti
+Sistema: controllo non riuscito
+Sistema: nessun problema
+Sistema: {} problemi
+Controllo in corso...
+Ultimo controllo: {}
+Informazioni su DebUtility
+Stato degli aggiornamenti e del sistema
+DebUtility: in esecuzione
+DebUtility: non in esecuzione

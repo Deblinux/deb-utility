@@ -68,10 +68,8 @@ Tutto in uno
 Tablet / convertibile
 Mini PC
 Altro
-Tipo di computer
 UEFI
 BIOS (legacy)
-Firmware di avvio
 Sistema e scheda madre
 Memoria RAM
 RAM totale
@@ -121,17 +119,18 @@ Processore
 Qui vedi quanta memoria RAM ha il computer e, premendo il pulsante, anche la marca, il tipo (DDR3, DDR4...) e la velocità di ogni modulo. Serve la password di amministratore perché questi dati si leggono dalla scheda madre.
 La scheda video (GPU) disegna tutto ciò che vedi sullo schermo. Qui trovi modello, produttore, driver in uso, memoria video e i monitor collegati.
 Elenco di tutti i componenti del computer: scheda madre, processore, memoria, schede video e audio, rete, dischi, USB, tastiera, webcam, monitor e batteria. Utile per sapere esattamente cosa c'è dentro il tuo PC.
-famiglia {} · modello {} · stepping {}
 Distribuzione
 Versione Debian
 Kernel
 Nome host
+famiglia {} · modello {} · stepping {}
 Operazione in corso...
 Aggiornamento pacchetti APT in corso...
 Aggiornamento app Flatpak in corso...
 Applico la correzione...
 Pulizia dei residui in corso...
 Operazione APT in corso...
+Modifica repository in corso...
 Operazioni sulla quarantena in corso...
 Ricerca dei punti di ripristino in corso...
 Rimozione dei punti di ripristino in corso...
@@ -198,6 +197,7 @@ Analisi spazio in corso...
 Ottimizza database SQLite browser
 Ottimizzazione database browser in corso...
 Ottimizzazione completata
+Nessuna riga sospetta rilevata.
 Nessun selettore di file trovato: installa zenity (sudo apt install zenity)
 Installazione di font/temi in corso...
 Storico APT
@@ -249,6 +249,8 @@ Elimina configurazioni orfane selezionate
 Pacchetti Snap
 Gestisci i pacchetti Snap installati sul sistema. Puoi aggiornarli o rimuoverli singolarmente.
 Aggiorna tutti gli Snap
+🔄 Ricarica elenco
+Caricamento dell'elenco Snap...
 Nessun pacchetto Snap installato.
 Rimuovi
 Assicurati che snapd sia installato e attivo sul sistema.
@@ -380,6 +382,9 @@ Ti consiglio di aspettare che finisca.
 Vuoi davvero chiudere DebUtility?
 Chiudi
 Continua a usare DebUtility
+--tab richiede un valore: updates, fixer o clean.
+Schede GUI in conflitto: specifica una sola scheda tra --updates, --fixer, --clean-ui e --tab.
+Le opzioni per aprire una scheda della GUI non possono essere combinate con le opzioni headless.
 Nessun comando specificato: usa --scan, --clean o --dry-run (oppure avvia DebUtility senza argomenti per la GUI).
 --scan non può essere combinato con --clean o --dry-run.
 --json richiede --scan, --clean o --dry-run.
@@ -392,11 +397,17 @@ Uso:
   debutility --scan [--json]     Scansione sicura e riepilogo
   debutility --clean --yes       Pulizia sicura non interattiva
   debutility --dry-run           Anteprima senza eliminare nulla
+  debutility --updates / --fixer / --clean-ui   Apri direttamente la scheda indicata nella GUI
+  debutility --tab <updates|fixer|clean>        Alias equivalente per la scheda GUI
 Opzioni:
   -h, --help     Mostra questo aiuto ed esce
   -V, --version  Mostra la versione ed esce
   --json         Output JSON strutturato per script
   --yes          Conferma esplicita richiesta da --clean
+  --updates        Apri la GUI sulla scheda Aggiornamenti
+  --fixer          Apri la GUI sulla scheda Fixer
+  --clean-ui       Apri la GUI sulla scheda Pulizia (non avvia la pulizia)
+  --tab <nome>     Alias: updates, fixer o clean
   --include=ID1,ID2   Limita la pulizia alle categorie indicate
   --exclude=ID1,ID2   Esclude categorie dalla selezione predefinita
 Codici di uscita:
@@ -448,6 +459,7 @@ Analisi di {}
 Spazio totale rilevato: {}
 {} file · {} cartelle · {} errori
 File in modifica: {}
+Valore non valido per --tab: {}. Usa updates, fixer o clean.
 Impossibile salvare lo stato della pulizia: {}
 Argomento non valido: {}
 Categoria non valida in --include/--exclude: {}
@@ -537,7 +549,6 @@ Riga di comando dopo il riavvio
 Suggerimenti in base all'hardware:
 In hold: 
 Occupato
-Modifica repository in corso...
 Creazione backup e applicazione delle modifiche...
 Il file principale /etc/apt/sources.list può essere modificato solo per righe.
 Nessuna selezione valida: nessuna sorgente è stata modificata.
@@ -576,6 +587,7 @@ Applica swappiness
 GRUB è il programma che parte per primo e avvia Debian. I «parametri di avvio» sono opzioni passate al sistema quando si accende. Usa «Anteprima» per vedere cosa cambierebbe prima di salvare; se non sei sicuro, non modificare nulla.
 Parametri di avvio (GRUB_CMDLINE_LINUX_DEFAULT):
 Caratteri non ammessi nei parametri.
+Correggi il testo per abilitare il salvataggio.
 💾 Salva e aggiorna GRUB
 Salvare i parametri e rigenerare GRUB? Verrà creato un backup in /etc/default/grub.debutility.bak.
 Anteprima
@@ -630,7 +642,6 @@ Filtra:
 Pulisci
 Nessuna voce di avvio automatico trovata.
 Nessuna voce corrisponde al filtro.
-🔄 Ricarica elenco
 Abilitato
 Disabilitato
 Errore avvio automatico
@@ -642,6 +653,7 @@ Modificare i gruppi dell'utente? Serve un logout o un riavvio per renderle attiv
 Le modifiche diventano attive dopo logout o riavvio.
 Percorso non valido o non consentito: {}
 Rimuovere {} kernel e aggiornare GRUB?
+Caratteri trovati: {}
 Disabilitare {} sorgenti selezionate? Le righe verranno commentate e i file rinominati con .disabled; prima viene creato un backup.
 Rimuovere {} sorgenti selezionate? Verrà creato un backup e poi aggiornato l'elenco dei pacchetti.
 Release rilevata: {}
@@ -666,11 +678,18 @@ Estensioni desktop
 Rete (USB)
 ▶ Rilevo l'hardware...
 Percorso non valido
+Aggiornamento del database delle applicazioni non riuscito
 Rileva le applicazioni AppImage in ~/Applications, ~/AppImages o ~/.local/bin e le integra nel menu delle applicazioni di sistema.
+AppImage rilevate:
 Nessuna AppImage trovata. Copia i tuoi file .AppImage in ~/Applications o ~/.local/bin.
 nel menu
 Rimuovi dal menu
+Rimossa dal menu:
+Database delle applicazioni non aggiornato per
+Rimozione dal menu non riuscita per
 Integra nel menu
+AppImage integrata nel menu:
+Integrazione AppImage non riuscita per
 ▶ Avvia
 Gestione AppImage
 Gestore Avvio & Autostart Avanzato
@@ -688,12 +707,21 @@ Ritardo (secondi):
 Programmi registrati in autostart utente
 Nessun programma trovato in ~/.config/autostart/.
 🗑 Elimina
+✘ Errore autostart: home dell'utente non disponibile
 (Ritardo: {}s)
+✘ Errore creazione cartella autostart ({}): {}
+✘ Errore scrittura autostart ({}): {}
+✘ Errore lettura autostart ({}): {}
+✘ Errore rimozione autostart ({}): {}
 ▶ Eseguo systemd-analyze blame...
 ✔ Analisi avvio completata.
 Eliminazione elementi selezionati in corso...
 Nuova scansione in corso...
 Eliminazione completata
+Pulizia avanzata
+Risparmio energetico
+Ottimizzazione performance
+Log sistema
 Trova e rimuovi le cartelle vuote e i file da 0 byte nella tua cartella personale. Prima di eliminare vedrai sempre l'elenco e dovrai confermare.
 Includi anche file e cartelle nascosti (meglio lasciare disattivato)
 Esegue VACUUM e REINDEX sui database interni dei browser (Firefox, Chrome, Chromium, Brave) verificando prima che siano chiusi. Velocizza l'avvio e la barra degli indirizzi senza cancellare cronologia o segnalibri.
@@ -773,10 +801,6 @@ Eliminare definitivamente i file di configurazione di {} pacchetti?
 Disinstallare permanentemente questi {} elementi Flatpak?
 Verifica di {}
 Eliminare definitivamente le cartelle di configurazione di questi {} elementi?
-Pulizia avanzata
-Risparmio energetico
-Ottimizzazione performance
-Log sistema
 Manager Container (Docker / Podman)
 Né Docker né Podman sono installati nel sistema.
 Installa docker.io o podman da terminale per gestire i container da qui.
@@ -793,10 +817,6 @@ Nessuna estensione GNOME trovata o comando 'gnome-extensions' non presente.
 La gestione estensioni con toggle rapido è attualmente supportata nativamente per GNOME Shell.
 Ambiente desktop rilevato: {}
 cartelle esaminate
-Immagini non utilizzate
-Container fermi
-Cache di build
-Volumi orfani
 Lettura dell'utilizzo disco del motore container...
 Cache registry Cargo
 Ultima modifica
@@ -823,6 +843,7 @@ Node.js
 Cartelle node_modules inattive e cache npm / yarn / pnpm
 Python
 Cache pip e uv
+Nessun elemento selezionato
 errori
 Scansione Sviluppo & Container...
 Pulizia Sviluppo & Container...
@@ -845,11 +866,6 @@ Cache Firefox
 Cache Chrome / Chromium
 Cache Flatpak
 Cache pacchetti APT (/var/cache/apt)
-Video/Media
-Archivi/ISO
-Sviluppo/Build
-Documenti
-Sistema/Altro
 Home
 {} ({} byte)
 {} byte
@@ -949,8 +965,11 @@ Archivio non valido: {}
 ✔ Voce «{}» salvata e menu aggiornati.
 ✔ Voce «{}» rimossa dalle personalizzazioni.
 ✔ Voce di sistema «{}» nascosta (i file di sistema non vengono modificati).
-menu_backup
-menu_editor
+Dischi, USB e Condivisioni di Rete
+Monta o smonta in sicurezza chiavette USB, partizioni e cartelle di rete (SMB, NFS o SSHFS) senza usare il terminale.
+Dischi e USB
+Condivisioni di rete (SMB / NFS / SSHFS)
+Gestisci montaggio e smontaggio sicuro dei dispositivi
 🔄 Aggiorna dispositivi
 Nessun dispositivo caricabile o elenco non ancora aggiornato. Premi «Aggiorna dispositivi».
 Rimob./USB
@@ -959,6 +978,10 @@ Sistema
 📌 Monta
 Montato in
 Non montato
+Output
+Risultato delle operazioni di montaggio
+Condivisioni di rete
+Configura e monta SMB, NFS o SSHFS
 Tipo di condivisione
 Strumento di rete non installato
 necessario per questo protocollo.
@@ -973,15 +996,6 @@ Nome cartella locale:
 Punto di montaggio
 🔗 Monta cartella di rete
 ⏏ Smonta cartella
-Monta o smonta in sicurezza chiavette USB, partizioni e cartelle di rete (SMB, NFS o SSHFS) senza usare il terminale.
-Dischi, USB e Condivisioni di Rete
-Dischi e USB
-Gestisci montaggio e smontaggio sicuro dei dispositivi
-Output
-Risultato delle operazioni di montaggio
-Condivisioni di rete
-Configura e monta SMB, NFS o SSHFS
-Condivisioni di rete (SMB / NFS / SSHFS)
 1. Informazioni Hardware e Kernel
 Sistema e Kernel
 Memoria RAM e Swap
@@ -1003,15 +1017,25 @@ Host:
 Generato il:
 Impossibile salvare il file del report sul disco.
 Comando non disponibile ({}): {}
+Firewall UFW
+Audit permessi
+Chiavi SSH
+Scanner Rootkit
 UFW blocca i tentativi di accesso non autorizzati dalla rete.
 Stato
 🛡 Attiva firewall
 Disattiva firewall
 Disattivare il firewall? Il PC sarà più esposto sulla rete.
 Installa UFW
+Gestione backup
+File e cartelle
+Pacchetti di sistema
+Punti di ripristino
+Copia le tue cartelle importanti (documenti, foto...) in un'altra posizione, meglio se su un disco esterno. Indica la sorgente e la destinazione e premi «Avvia backup».
 Sorgente:  
 Destinazione:
 💾 Avvia backup
+Salva l'elenco dei programmi installati e dei repository, così dopo una reinstallazione puoi ripristinare tutto con pochi clic. Non salva i tuoi file personali: per quelli usa «File e cartelle».
 Cartella dei backup:
 Salva elenco pacchetti
 Ripristina pacchetti
@@ -1019,6 +1043,7 @@ Reinstallare i pacchetti dell'elenco salvato?
 Backup repository
 Ripristina repository
 Ripristinare repository e chiavi dal backup? Le sorgenti attuali verranno sovrascritte.
+Qui vedi gli snapshot di Timeshift e le cartelle di ripristino presenti sul sistema. Puoi selezionarne uno o più oppure rimuoverli tutti: prima della cancellazione viene chiesta conferma e l'operazione usa pkexec. Premi «Aggiorna elenco» per cercare i punti disponibili.
 🔄 Aggiorna elenco
 ☑ Seleziona tutto
 ☐ Deseleziona tutto
@@ -1041,6 +1066,7 @@ Operazioni di DebUtility:
 Dimensione massima log journald:
 🧹 Riduci log journald
 Errori del journal:
+Distruggi file sicuro
 Sovrascrive più volte il file con dati casuali e zeri, poi lo elimina. L'operazione è irreversibile.
 File e cartelle da distruggere (uno per riga):
 📄 Scegli file...
@@ -1056,6 +1082,8 @@ Opzioni generali
 Pulizia rapida della cache utente all'avvio
 Tema scuro dell'interfaccia
 Controlla aggiornamenti all'avvio
+Icona di sistema
+Mostra l'icona di stato nella tray.
 Password amministratore
 Profilo di Configurazione
 Esporta o importa le preferenze e le configurazioni di DebUtility in un file TOML.
@@ -1112,6 +1140,7 @@ Pattern / Riga:
 es. ppa.launchpadcontent.net o buster
 💬 Commenta righe
 🗑 Rimuovi righe
+Salvataggio fallito: {}
 Punti di ripristino rilevati: {}
 🗑 Rimuovi selezionati ({})
 Rimuovere {} punti di ripristino selezionati? L'operazione è irreversibile e richiede l'autorizzazione di amministratore.
@@ -1129,18 +1158,6 @@ Riabilitare la chiave {} e decommentare i repository associati in /etc/apt/sourc
 ⚠ [DUPLICATO] {}:{} -> {}
 Commentare le righe corrispondenti a '{}' in {} e aggiornare APT?
 Rimuovere definitivamente le righe corrispondenti a '{}' da {} e aggiornare APT?
-Copia le tue cartelle importanti (documenti, foto...) in un'altra posizione, meglio se su un disco esterno. Indica la sorgente e la destinazione e premi «Avvia backup».
-Salva l'elenco dei programmi installati e dei repository, così dopo una reinstallazione puoi ripristinare tutto con pochi clic. Non salva i tuoi file personali: per quelli usa «File e cartelle».
-Qui vedi gli snapshot di Timeshift e le cartelle di ripristino presenti sul sistema. Puoi selezionarne uno o più oppure rimuoverli tutti: prima della cancellazione viene chiesta conferma e l'operazione usa pkexec. Premi «Aggiorna elenco» per cercare i punti disponibili.
-Gestione backup
-Distruggi file sicuro
-Firewall UFW
-Audit permessi
-Chiavi SSH
-Scanner Rootkit
-File e cartelle
-Pacchetti di sistema
-Punti di ripristino
 ▶ Scansione kernel installati e calcolo spazio su disco...
 ▶ Lettura socket TCP/UDP attive e processi associati...
 ▶ Scansione chiavi GPG di repository e PPA in corso...
@@ -1180,6 +1197,8 @@ Smaschera e Attiva
 Ferma
 Avvia selezionati ({})
 Ferma selezionati ({})
+Gestore Pacchetti (Synaptic)
+Esplora, cerca, installa o rimuovi pacchetti DEB dai repository ufficiali. Clicca su un pacchetto per leggerne i dettagli.
 Cerca:
 Es. vlc, gimp, curl, htop...
 Aggiorna lista APT
@@ -1198,8 +1217,6 @@ Vuoi installare il pacchetto '{}'?
 Vuoi rimuovere '{}'?
 Vuoi eliminare '{}' e tutti i suoi file di configurazione?
 Dettagli pacchetto: {}
-Esplora, cerca, installa o rimuovi pacchetti DEB dai repository ufficiali. Clicca su un pacchetto per leggerne i dettagli.
-Gestore Pacchetti (Synaptic)
 Vedi le note di rilascio
 Analisi in corso...
 Sto controllando lo stato del sistema.
@@ -1210,14 +1227,56 @@ Nessun problema rilevato.
 Stato del sistema
 Diagnosi completa
 Ottimizza ora
+Indicatori
+Panoramica immediata del sistema
 Problemi
 Da recuperare
+Accessi rapidi
+Gli strumenti più usati, a portata di clic
+Libera spazio su disco
+Ripara gli errori di sistema
+Driver
+Rileva e installa i driver
+Salute e spazio
+Proteggi i tuoi dati
+Sicurezza
+Firewall e porte
+Stato in tempo reale
+Swap
 Disco /
+Andamento
 Utilizzo CPU (ultimi 60 secondi)
 Utilizzo RAM (ultimi 60 secondi)
+Informazioni di sistema
+Uptime
+Info hardware e sistema
+Info
+Hardware e rete
+Tutti i componenti
+Informazioni principali sul sistema
+Temperatura CPU
+Memoria
+RAM, swap e memoria compressa
 zRAM: non attiva
+Dischi
+Spazio utilizzato sui volumi montati
+Stato di connessione e interfacce
 Nessuna interfaccia con IP
+Modello, core e utilizzo in tempo reale
+Dettagli
+Memoria e dischi (modelli)
+Capacità RAM e dispositivi a blocchi
+Scheda madre e BIOS
+Identificativi della piattaforma
+GPU rilevate dal sistema
 Non rilevata (installa pciutils: sudo apt install pciutils)
+Interfacce e gateway predefinito
+Analisi disco
+File grandi
+Spazio disco
+Stress test
+Salute disco
+Verifica lo stato S.M.A.R.T. dei dispositivi
 Verifica lo stato di salute dei dischi (richiede smartmontools).
 Dischi rilevati
 Nessun disco rilevato.
@@ -1228,17 +1287,25 @@ Test rapido
 Test esteso
 Il test esteso può durare ore (gira in background sul disco). Avviarlo?
 Log errori
+Risultato S.M.A.R.T.
+Output dei controlli sul disco selezionato
+Trova file pesanti e poco usati nella home
 Trova i file grandi e inutilizzati nella tua cartella personale.
 Dimensione minima (MB):
 Inutilizzati da (giorni):
 🔍 Cerca
+Calcola la dimensione delle cartelle principali
 Calcola la dimensione delle cartelle principali di un percorso.
 📏 Calcola
+Risultato
+Cartelle ordinate per dimensione
+Metti sotto sforzo CPU e RAM per verificare la stabilità
 Mette sotto sforzo processore e memoria per individuare instabilità.
 Durata CPU (s):
 🔥 Stress CPU
 Memoria da testare (MB):
 🧪 Test RAM
+Output del test eseguito
 Un processo è un programma in esecuzione. Qui vedi quali consumano più CPU e memoria. Se un programma si blocca, premi «Termina» per chiuderlo con gentilezza; se non risponde usa «Kill».
 PID
 %CPU
@@ -1246,16 +1313,23 @@ PID
 Termina
 Kill
 Chiusura forzata (SIGKILL)
+Pacchetti APT
+Pacchetti Flatpak
 I pacchetti APT sono i programmi installati dal gestore software di Debian. Cerca il nome e premi il cestino per disinstallare quello che non ti serve: ti verrà chiesta conferma.
 Flatpak è un altro modo di installare programmi: ognuno vive in una «scatola» separata dal resto del sistema. Qui vedi le app Flatpak e puoi disinstallarle con il cestino.
 Versione
 Disinstalla
+Ottimizza RAM (zRAM)
+Memoria compressa nella RAM per migliorare la reattività
 Crea una memoria compressa virtuale nella RAM fisica per migliorare le prestazioni quando la memoria scarseggia.
 Dimensione zRAM (MB)
 ⚡ Ottimizza RAM
 ⏻ Disattiva zRAM
+Stato attuale
+Utilizzo e compressione della zRAM
 zRAM non attiva.
 Nota: la configurazione vale fino al riavvio.
+Risultato delle operazioni zRAM
 La regolazione della frequenza del processore non è disponibile su questo sistema.
 Modalità di raffreddamento
 Riduce al 70% la velocità massima del processore e attiva il profilo a basso consumo: il computer produce meno calore e le ventole girano più piano. Utile se il PC scalda troppo; i programmi pesanti saranno un po' più lenti.
@@ -1264,13 +1338,22 @@ Attiva modalità di raffreddamento
 La modalità di raffreddamento è già attiva.
 Attivare la modalità di raffreddamento? Il processore sarà limitato al 70% della velocità massima.
 Disattiva e ripristina
+Monitor temperature
+Sensori termici rilevati dal sistema
 Nessun sensore rilevato. Installa e configura lm-sensors: sudo apt install lm-sensors && sudo sensors-detect
+Le tre spie dicono se il router (gateway), il DNS (che traduce i nomi dei siti in indirizzi) e Internet funzionano: verde = ok, rosso = problema. «Test diagnostico» le ricontrolla; «Ripristina rete e Wi-Fi» riavvia la rete se qualcosa non va.
+Diagnostica di rete
+Verifica rapida di gateway, DNS e Internet
 Gateway locale (router)
 Servizio DNS
 Connessione Internet
 🔍 Test diagnostico
 ♻ Ripristina rete e Wi-Fi
 Riavviare NetworkManager? La connessione cadrà per qualche secondo.
+Interfacce
+Indirizzi e interfacce di rete attive
+Output rete
+Risultato dei comandi di rete
 Informazioni su DebUtility
 Strumento di manutenzione, diagnosi e configurazione per Debian, scritto in Rust.
 Obiettivo: riunire in un'unica interfaccia pulizia, riparazione, monitoraggio e amministrazione del sistema.
@@ -1304,73 +1387,7 @@ Occupazione: {} / {}
 Algoritmo di compressione: {}
 Rapporto di compressione: {}:1
 Raffreddamento attivo ({} / {} MHz)
-Le tre spie dicono se il router (gateway), il DNS (che traduce i nomi dei siti in indirizzi) e Internet funzionano: verde = ok, rosso = problema. «Test diagnostico» le ricontrolla; «Ripristina rete e Wi-Fi» riavvia la rete se qualcosa non va.
-Info hardware e sistema
-Ottimizza RAM (zRAM)
-Monitor temperature
-Indicatori
-Panoramica immediata del sistema
-Accessi rapidi
-Gli strumenti più usati, a portata di clic
-Stato in tempo reale
-Andamento
-Informazioni di sistema
-Informazioni principali sul sistema
-Memoria
-RAM, swap e memoria compressa
-Dischi
-Spazio utilizzato sui volumi montati
-Stato di connessione e interfacce
-Modello, core e utilizzo in tempo reale
-Memoria e dischi (modelli)
-Capacità RAM e dispositivi a blocchi
-Scheda madre e BIOS
-Identificativi della piattaforma
-GPU rilevate dal sistema
-Interfacce e gateway predefinito
-Salute disco
-Verifica lo stato S.M.A.R.T. dei dispositivi
-Risultato S.M.A.R.T.
-Output dei controlli sul disco selezionato
-File grandi
-Trova file pesanti e poco usati nella home
-Spazio disco
-Calcola la dimensione delle cartelle principali
-Risultato
-Cartelle ordinate per dimensione
-Stress test
-Metti sotto sforzo CPU e RAM per verificare la stabilità
-Output del test eseguito
-Memoria compressa nella RAM per migliorare la reattività
-Stato attuale
-Utilizzo e compressione della zRAM
-Risultato delle operazioni zRAM
-Sensori termici rilevati dal sistema
-Diagnostica di rete
-Verifica rapida di gateway, DNS e Internet
-Interfacce
-Indirizzi e interfacce di rete attive
-Output rete
-Risultato dei comandi di rete
-Info
-Hardware e rete
-Tutti i componenti
-Analisi disco
-Pacchetti APT
-Pacchetti Flatpak
-Uptime
-Temperatura CPU
-Dettagli
-Libera spazio su disco
-Ripara gli errori di sistema
-Driver
-Rileva e installa i driver
-Salute e spazio
-Proteggi i tuoi dati
-Sicurezza
-Firewall e porte
 Percorso non valido.
-File salvato correttamente (copia precedente in .bak).
 Salvataggio fallito o autorizzazione negata.
 Caricato con successo: {}
 Errore di lettura: {}
@@ -1378,7 +1395,6 @@ Sintassi fstab non valida! {}
 Errore creazione file temporaneo: {}
 Errore scrittura file temporaneo: {}
 Impossibile validare fstab (mount non disponibile): {}
-Salvataggio fallito: {}
 Errore esecuzione pkexec: {}
 Font (Caratteri)
 Icone
@@ -1386,6 +1402,8 @@ Tema GTK / Cursore
 Home utente non disponibile.
 Nome file non valido.
 ✔ Cache font aggiornata.
+Gestione Font e Temi / Icone Utente
+Installa o rimuovi rapidamente pacchetti di icone, temi GTK/cursore e font personali in ~/.local/share e ~/.icons. L'installazione di font aggiornerà automaticamente la cache di sistema (fc-cache).
 Scansiona elementi utente
 Installa nuovo Font/Tema...
 Nessun elemento personalizzato trovato o scansione non avviata. Clicca su 'Scansiona elementi utente'.
@@ -1396,8 +1414,6 @@ Già presente, saltato: {}
 ✔ Elemento installato: {}
 ✘ Tipo di file non supportato: {}
 ⚠ Cache font non aggiornata: {}
-Installa o rimuovi rapidamente pacchetti di icone, temi GTK/cursore e font personali in ~/.local/share e ~/.icons. L'installazione di font aggiornerà automaticamente la cache di sistema (fc-cache).
-Gestione Font e Temi / Icone Utente
 ▶ Rimozione elementi grafici utente in corso...
 ✔ Rimozione completata con successo.
 Attivazione del timer systemd utente...
@@ -1467,6 +1483,7 @@ Ricerca aggiornamenti completata
 Aggiornamento Flatpak completato
 ▶ Aggiorno i pacchetti APT...
 Aggiornamento APT completato
+Gli aggiornamenti correggono errori e falle di sicurezza e portano novità. Premi «Cerca aggiornamenti» per vedere cosa è disponibile, poi aggiorna i pacchetti APT (il sistema Debian e i suoi programmi), le app Flatpak o tutto insieme.
 Aggiornamenti non ancora controllati: premi «Cerca aggiornamenti».
 Nessun aggiornamento APT: il sistema è aggiornato.
 Nessun aggiornamento Flatpak.
@@ -1482,7 +1499,6 @@ Output Flatpak
 {} aggiornamenti Flatpak disponibili
 Pacchetti APT da aggiornare: {}
 App Flatpak da aggiornare: {}
-Gli aggiornamenti correggono errori e falle di sicurezza e portano novità. Premi «Cerca aggiornamenti» per vedere cosa è disponibile, poi aggiorna i pacchetti APT (il sistema Debian e i suoi programmi), le app Flatpak o tutto insieme.
 Configuratore VPN rapido
 Importa configurazioni WireGuard (.conf) o OpenVPN (.ovpn) e attivale/disattivale con un clic.
 📥 Importa file .conf / .ovpn
@@ -1601,6 +1617,7 @@ Vuoi applicare le impostazioni di sicurezza enterprise al kernel?
 📂 Verifica Permessi File Critici
 Controlla che i file di sistema cruciali (/etc/passwd, /etc/shadow, /etc/sudoers) abbiano i permessi corretti e non siano modificabili da utenti non autorizzati.
 🔍 Esegui Audit e Ripara Permessi
+Vuoi applicare questa correzione automatica al sistema?
 🌐 Analisi Porte Locali e Servizi in Ascolto
 Elenca tutte le porte di rete aperte sul computer e i relativi programmi associati, per identificare eventuali servizi esposti non necessari.
 📋 Mostra Porte e Servizi in Ascolto
@@ -1622,10 +1639,31 @@ Sblocca e ripara database pacchetti
 Nessun errore trovato: il sistema non ha registrato errori in questo avvio.
 Assistente Correzione Crash & Errori
 In base agli errori riscontrati nei log, DebUtility può applicare le seguenti correzioni automatiche:
-Vuoi applicare questa correzione automatica al sistema?
 Possibili soluzioni
 Non ho una soluzione specifica per questi errori. Molti messaggi sono innocui se il computer funziona bene; se noti problemi, copia la riga dell'errore e cercala online.
 In base agli errori trovati ecco cosa puoi provare:
+Supporto live
+Sorgente file locale
+Sorgente CD-ROM
+Nessuna riga selezionata: nessuna modifica è stata applicata.
+Seleziona almeno una riga sospetta prima di procedere.
+Audit sorgenti live APT
+Individua nelle sorgenti APT i riferimenti a supporti live (file:/run/live/), alle sorgenti file locali e alle voci cdrom residue dell'installazione. La disattivazione commenta le righe, la rimozione le elimina: in entrambi i casi serve conferma e viene creato un backup.
+🔍 Scansiona righe sospette
+Righe da esaminare:
+⛔ Disabilita righe selezionate
+🗑 Rimuovi righe selezionate
+Riepilogo diagnostico rapido
+Raccogli subito kernel, spazio disco sul root e stato APT (integrità pacchetti, dipendenze e hold) e salva il risultato in un file di log di testo.
+File di log di destinazione:
+Genera e salva il riepilogo
+Raccolta dei dati diagnostici in corso...
+Riepilogo salvato
+Salvataggio del riepilogo non riuscito
+Disabilitare {} righe APT sospette? Verrà creato un backup, le righe saranno commentate e gli elenchi APT aggiornati.
+Rimuovere {} righe APT sospette? Verrà creato un backup, le righe saranno eliminate e gli elenchi APT aggiornati.
+Sorgenti non valide o modificate: {}
+▶ Scansione righe APT sospette...
 Ubuntu Crash Report Daemon (invia crash report automaticamente)
 Apport Crash Collector (raccoglie e invia segnalazioni di errori)
 Servizio generico di telemetria di terze parti
@@ -1796,6 +1834,30 @@ Porte seriali Arduino/USB (dialout)
 VirtualBox (vboxusers)
 Docker (docker)
 Disponibile
+debutility-tray non disponibile.
+Stato aggiornamenti / sistema
+Controlla ora
+Apri Aggiornamenti
+Apri Fixer
+Apri Pulizia
+Apri DebUtility
+Esci
+APT: controllo non riuscito
+APT: nessun aggiornamento
+APT: {} aggiornamenti ({} di sicurezza)
+APT: {} aggiornamenti
+Flatpak: non installato
+Flatpak: controllo non riuscito
+Flatpak: aggiornato
+Flatpak: {} aggiornamenti
+Sistema: controllo non riuscito
+Sistema: nessun problema
+Sistema: {} problemi
+Controllo in corso...
+Ultimo controllo: {}
+Stato degli aggiornamenti e del sistema
+DebUtility: in esecuzione
+DebUtility: non in esecuzione
 Giornaliera
 Settimanale
 Mensile
