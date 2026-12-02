@@ -2,7 +2,7 @@
 
 Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra laterale scura, dashboard con indicatori circolari, tessere colorate e le schede del Deblinux Toolkit. Multilingua: Italiano, English, Español, Français, Deutsch, Português, Nederlands, Polski, Русский, Українська, Română e Čeština (elenco estendibile in `lang/langs.tsv`).
 
-**Versione corrente:** 0.5.0. **Novità della versione 0.5.0:** [DebUtility 0.5.0 — note di rilascio](docs/DebUtility_0.5.0_Note_rilascio.md). Note precedenti: [DebUtility 0.3.0 — note di rilascio](docs/DebUtility_0.3.0_Note_rilascio.md)
+**Versione corrente:** 0.5.0. **Novità della versione 0.5.0:** [DebUtility 0.5.0 — note di rilascio](docs/DebUtility_0.5.0_Note_rilascio.md)
 
 **Manuale PDF per principianti (edizione 0.2.0):** [Guida completa a DebUtility v0.2.0](docs/DebUtility_0.2.0_Guida_completa.pdf)
 
