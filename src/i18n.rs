@@ -403,6 +403,71 @@ mod tests {
         }
     }
 
+    /// Chiavi introdotte dal modulo `system_audit`: la verifica è limitata a
+    /// queste, così le righe storiche con traduzioni mancanti restano intatte.
+    const SYSTEM_AUDIT_KEYS: &[&str] = &[
+        "Nessuna riga sospetta rilevata.",
+        "Supporto live",
+        "Sorgente file locale",
+        "Sorgente CD-ROM",
+        "Nessuna riga selezionata: nessuna modifica è stata applicata.",
+        "Seleziona almeno una riga sospetta prima di procedere.",
+        "Audit sorgenti live APT",
+        "Individua nelle sorgenti APT i riferimenti a supporti live (file:/run/live/), alle sorgenti file locali e alle voci cdrom residue dell'installazione. La disattivazione commenta le righe, la rimozione le elimina: in entrambi i casi serve conferma e viene creato un backup.",
+        "🔍 Scansiona righe sospette",
+        "Righe da esaminare:",
+        "⛔ Disabilita righe selezionate",
+        "🗑 Rimuovi righe selezionate",
+        "Riepilogo diagnostico rapido",
+        "Raccogli subito kernel, spazio disco sul root e stato APT (integrità pacchetti, dipendenze e hold) e salva il risultato in un file di log di testo.",
+        "File di log di destinazione:",
+        "Genera e salva il riepilogo",
+        "Raccolta dei dati diagnostici in corso...",
+        "Riepilogo salvato",
+        "Salvataggio del riepilogo non riuscito",
+        "Disabilitare {} righe APT sospette? Verrà creato un backup, le righe saranno commentate e gli elenchi APT aggiornati.",
+        "Rimuovere {} righe APT sospette? Verrà creato un backup, le righe saranno eliminate e gli elenchi APT aggiornati.",
+        "Sorgenti non valide o modificate: {}",
+        "▶ Scansione righe APT sospette...",
+    ];
+
+    #[test]
+    fn nuove_chiavi_system_audit_tradotte_in_tutte_le_lingue() {
+        use std::collections::HashMap;
+
+        let rows: HashMap<&str, Vec<&str>> = data_rows(STRINGS_FILE)
+            .into_iter()
+            .map(|(_, fields)| (fields[0], fields[1..].to_vec()))
+            .collect();
+        assert_eq!(
+            rows.len(),
+            data_rows(STRINGS_FILE).len(),
+            "strings.tsv contiene chiavi duplicate"
+        );
+        for key in SYSTEM_AUDIT_KEYS {
+            let values = rows
+                .get(key)
+                .unwrap_or_else(|| panic!("chiave mancante in strings.tsv: {key}"));
+            assert_eq!(
+                values.len(),
+                langs().len() - 1,
+                "colonne mancanti per la chiave: {key}"
+            );
+            let expected = placeholders(key);
+            for (index, value) in values.iter().enumerate() {
+                assert!(
+                    !value.trim().is_empty(),
+                    "traduzione vuota per {key} nella lingua {index}"
+                );
+                assert_eq!(
+                    placeholders(value),
+                    expected,
+                    "segnaposto diversi per {key} nella lingua {index}"
+                );
+            }
+        }
+    }
+
     struct LangGuard(usize);
 
     impl Drop for LangGuard {

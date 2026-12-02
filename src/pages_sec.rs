@@ -140,6 +140,40 @@ impl App {
         }
     }
 
+    /// Abilita o disabilita `debutility-tray` per l'utente corrente, con effetto
+    /// immediato sul processo e persistenza in ~/.config/autostart.
+    fn toggle_debutility_tray(&mut self, enabled: bool) {
+        let Some(tray_exec) = util::debutility_tray_executable() else {
+            // `debutility-tray` non è installato: nessun avviso, nessun blocco
+            // visibile. L'opzione non viene mostrata nella scheda Impostazioni.
+            return;
+        };
+        if let Err(e) = util::set_debutility_tray_autostart(enabled, &tray_exec) {
+            self.log.push_str(&e);
+            if !self.log.ends_with('\n') {
+                self.log.push('\n');
+            }
+            return;
+        }
+        if enabled {
+            if let Err(e) = util::start_debutility_tray() {
+                self.log.push_str(&e);
+                if !self.log.ends_with('\n') {
+                    self.log.push('\n');
+                }
+            } else {
+                // `start_debutility_tray` attende il lock di istanza: se non ha
+                // restituito errori la tray è (o sta diventando) attiva.
+                self.tray_running = true;
+            }
+        } else {
+            util::stop_debutility_tray();
+            // Aggiorna subito lo stato mostrato: senza questo la checkbox
+            // resterebbe selezionata per via di un processo zombie residuo.
+            self.tray_running = false;
+        }
+    }
+
     // ----- Sicurezza e firewall
 pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui::title(ui, t("Sicurezza e firewall"));
@@ -490,7 +524,7 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
     }
 
     // ----- Impostazioni
-    pub(crate) fn ui_settings(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn ui_settings(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
         ui::title(ui, t("Impostazioni"));
         ui.heading(t("Lingua"));
         let mut lang = self.cfg.lang;
@@ -527,7 +561,54 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         {
             self.save_settings();
         }
-        ui.add_space(4.0);
+        if util::debutility_tray_executable().is_some() {
+            ui.add_space(4.0);
+            ui.heading(t("Icona di sistema"));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("Icona di stato nella barra delle applicazioni"));
+                let running = self.tray_running;
+                let start_btn = ui.add_enabled(
+                    util::debutility_tray_start_sensitive(running),
+                    egui::Button::new(t("Avvia debutility-tray")),
+                );
+                let hover_text = if running {
+                    t("DebUtility: in esecuzione.")
+                } else {
+                    t("Avvia l'icona di stato nella barra delle applicazioni.")
+                };
+                start_btn.clone().on_hover_text(hover_text);
+                if start_btn.clicked() {
+                    if let Err(e) = util::start_debutility_tray() {
+                        self.log.push_str(&e);
+                        if !self.log.ends_with('\n') {
+                            self.log.push('\n');
+                        }
+                    } else {
+                        self.tray_running = true;
+                    }
+                }
+                let status = if running {
+                    t("DebUtility: in esecuzione.")
+                } else {
+                    t("DebUtility: non in esecuzione.")
+                };
+                ui.label(
+                    egui::RichText::new(status)
+                        .size(12.5)
+                        .color(if running { ui::GOOD } else { ui::text_dim() }),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("debutility-tray");
+                // Riflette lo stato reale: autostart abilitato oppure processo
+                // della tray effettivamente in esecuzione.
+                let mut enabled = util::debutility_tray_show_state(self.tray_running);
+                if ui.checkbox(&mut enabled, "").changed() {
+                    self.toggle_debutility_tray(enabled);
+                }
+                ui.label(t("Mostra l'icona di stato nella tray."));
+            });
+        }
         ui.heading(t("Password amministratore"));
         ui.label(t(
             "Per sicurezza DebUtility non salva la password di root: le operazioni privilegiate usano pkexec \

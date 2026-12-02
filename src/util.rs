@@ -251,7 +251,7 @@ pub fn run_stream(script: &str, privileged: bool, mut emit: impl FnMut(&str, boo
 /// Se DebUtility gira elevato, restituisce la cartella di stato all'utente
 /// che ha richiesto l'elevazione: altrimenti la CLI `--user` non potrebbe
 /// più leggere/scrivere lo stato.
-fn chown_to_invoking_user(path: &Path) {
+pub fn chown_to_invoking_user(path: &Path) {
     if !is_root() {
         return;
     }
@@ -479,15 +479,385 @@ pub fn systemd_arg(s: &str) -> String {
     out
 }
 
+/// Percorso dell'eseguibile `debutility-tray`, se disponibile accanto a
+/// `debutility` o nel `PATH`. Usato dalla scheda Impostazioni per mostrare
+/// l'opzione solo quando il binario è installato.
+pub fn debutility_tray_executable() -> Option<PathBuf> {
+    if let Ok(current) = std::env::current_exe() {
+        if let Some(parent) = current.parent() {
+            let sibling = parent.join("debutility-tray");
+            if executable_file(&sibling) {
+                return Some(sibling);
+            }
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in path_var.split(':') {
+            if dir.is_empty() {
+                continue;
+            }
+            let candidate = Path::new(dir).join("debutility-tray");
+            if executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// La sezione Impostazioni mostra la gestione della tray solo quando il binario
+/// `debutility-tray` è installato (accanto a `debutility` o nel PATH).
+pub fn debutility_tray_section_visible(exe: Option<&Path>) -> bool {
+    exe.is_some()
+}
+
+/// Il pulsante di avvio della tray è attivo solo quando la tray non è già in
+/// esecuzione: disabilitato (`false`) mentre un'istanza è attiva.
+pub fn debutility_tray_start_sensitive(running: bool) -> bool {
+    !running
+}
+
+/// Stato mostrato nella voce «Mostra l'icona nella barra di stato» della scheda
+/// Impostazioni: `true` quando la tray è già in esecuzione oppure quando
+/// l'utente l'ha abilitata.
+///
+/// Se la tray è attiva deve apparire abilitata anche quando il file di
+/// autostart segnala `Hidden=true` (avvio manuale fuori dalla sessione o
+/// disallineamento tra preferenza e istanza effettiva): in tal caso il toggle
+/// resta coerente con la tray già attiva, e l'avvio passa dal lock di istanza
+/// in `start_debutility_tray` che impedisce secondi avvii.
+pub fn debutility_tray_show_state(running: bool) -> bool {
+    running || debutility_tray_enabled()
+}
+
+/// Nome esatto dell'eseguibile della tray, usato per riconoscere il processo.
+const DEBUTILITY_TRAY_NAME: &str = "debutility-tray";
+
+/// Estrae lo stato (`R`, `S`, `Z`, ...) da una riga di `/proc/<pid>/stat`.
+///
+/// Il nome del processo è racchiuso tra parentesi e può contenere spazi e
+/// parentesi: lo stato è quindi il primo campo dopo l'ultima `)`.
+fn parse_proc_stat_state(stat: &str) -> Option<char> {
+    let end = stat.rfind(')')?;
+    stat.get(end + 1..)?.split_whitespace().next()?.chars().next()
+}
+
+fn proc_is_zombie(state: Option<char>) -> bool {
+    matches!(state, Some('Z' | 'X' | 'x'))
+}
+
+/// Nome del file eseguibile di un processo, risolto da `/proc/<pid>/exe`.
+///
+/// Se il binario è stato sostituito durante un aggiornamento il link termina
+/// con `" (deleted)"`: il suffisso non fa parte del nome.
+fn proc_exe_name(proc_root: &Path, pid: &str) -> Option<String> {
+    let target = std::fs::read_link(proc_root.join(pid).join("exe")).ok()?;
+    let name = target.file_name()?.to_string_lossy().into_owned();
+    Some(
+        name.strip_suffix(" (deleted)")
+            .unwrap_or(&name)
+            .to_string(),
+    )
+}
+
+/// `true` solo se il processo è vivo ed è riconoscibile come
+/// `debutility-tray` (nome dell'eseguibile reale o `comm`).
+///
+/// Un processo terminato ma non ancora raccolto (zombie) resta visibile in
+/// `/proc` con il vecchio `comm`: è proprio questo che faceva risultare la tray
+/// attiva dopo la chiusura, quindi gli zombie vengono esclusi prima di
+/// guardare il nome.
+fn proc_is_live_debutility_tray(proc_root: &Path, pid: &str) -> bool {
+    let stat = match std::fs::read_to_string(proc_root.join(pid).join("stat")) {
+        Ok(stat) => stat,
+        Err(_) => return false,
+    };
+    if proc_is_zombie(parse_proc_stat_state(&stat)) {
+        return false;
+    }
+    if proc_exe_name(proc_root, pid).as_deref() == Some(DEBUTILITY_TRAY_NAME) {
+        return true;
+    }
+    // Alcune installazioni avviano la tray tramite un link o un wrapper: in
+    // quel caso il nome reale dell'eseguibile può differire, ma `comm` resta
+    // quello del file invocato. Lo zombie è già stato escluso sopra.
+    std::fs::read_to_string(proc_root.join(pid).join("comm"))
+        .map(|comm| comm.trim() == DEBUTILITY_TRAY_NAME)
+        .unwrap_or(false)
+}
+
+/// PID (come stringhe) dei processi `debutility-tray` realmente attivi.
+fn live_debutility_tray_pids_in(proc_root: &Path) -> Vec<String> {
+    let mut pids = Vec::new();
+    let Ok(entries) = std::fs::read_dir(proc_root) else {
+        return pids;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let pid = name.to_string_lossy();
+        if !pid.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if proc_is_live_debutility_tray(proc_root, &pid) {
+            pids.push(pid.into_owned());
+        }
+    }
+    pids
+}
+
+/// Percorsi del lock di istanza singola usato da `debutility-tray`
+/// (`debutility-tray-<uid>.sock`, vedi `src/tray.rs`).
+///
+/// `xdg_runtime_dir` e `home` sono parametri per restare puri nei test.
+fn debutility_tray_lock_paths_in(
+    xdg_runtime_dir: Option<&Path>,
+    home: Option<&Path>,
+    uid: u32,
+) -> Vec<PathBuf> {
+    let name = format!("{DEBUTILITY_TRAY_NAME}-{uid}.sock");
+    let mut paths: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = xdg_runtime_dir.filter(|dir| dir.is_absolute()) {
+        paths.push(dir.join(&name));
+    }
+    if let Some(home) = home.filter(|home| !home.as_os_str().is_empty()) {
+        let candidate = home.join(".cache").join("debutility").join(&name);
+        if !paths.contains(&candidate) {
+            paths.push(candidate);
+        }
+    }
+    paths
+}
+
+fn debutility_tray_lock_paths() -> Vec<PathBuf> {
+    let xdg = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    // `src/tray.rs` usa direttamente `$HOME` per il lock: replicarlo evita di
+    // cercare il socket nella home sbagliata quando la GUI gira elevata.
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    debutility_tray_lock_paths_in(xdg.as_deref(), home.as_deref(), uid())
+}
+
+/// `true` se il lock di istanza accetta connessioni. Un file socket rimasto su
+/// disco dopo un'uscita anomala non risponde (ECONNREFUSED) e non conta.
+fn tray_lock_is_live(path: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(path).is_ok()
+}
+
+/// `true` se un vero processo `debutility-tray` è attivo.
+///
+/// Il controllo non usa `pgrep -f` (che confonderebbe la GUI o la riga di
+/// comando di un editor con la tray) e non si fida dei soli file lock rimasti
+/// su disco: guarda l'eseguibile reale in `/proc` e, in aggiunta, verifica che
+/// il lock di istanza della tray sia vivo.
+pub fn debutility_tray_running() -> bool {
+    if !live_debutility_tray_pids_in(Path::new("/proc")).is_empty() {
+        return true;
+    }
+    debutility_tray_lock_paths()
+        .iter()
+        .any(|path| tray_lock_is_live(path))
+}
+
+/// Avvia `debutility-tray` se non è già attivo, evitando istanze duplicate.
+///
+/// Il controllo iniziale e l'attesa del lock di istanza (`debutility-tray-
+/// <uid>.sock`) rendono innocuo anche un doppio clic ravvicinato.
+pub fn start_debutility_tray() -> Result<(), String> {
+    if debutility_tray_running() {
+        return Ok(());
+    }
+    let exe = debutility_tray_executable()
+        .ok_or_else(|| "eseguibile debutility-tray non trovato".to_string())?;
+    let mut child = std::process::Command::new(&exe)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("impossibile avviare debutility-tray: {e}"))?;
+    // Attende che l'istanza prenda il lock: segnala subito un avvio fallito e
+    // impedisce che un secondo avvio parta prima che la prima tray sia pronta.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    loop {
+        if debutility_tray_running() {
+            return Ok(());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                // Un'altra istanza potrebbe aver vinto il lock nel frattempo.
+                if debutility_tray_running() {
+                    return Ok(());
+                }
+                return Err(format!(
+                    "debutility-tray è terminato durante l'avvio ({status})"
+                ));
+            }
+            Ok(None) => {}
+            Err(_) => {}
+        }
+        if std::time::Instant::now() >= deadline {
+            // Il processo è ancora vivo ma lento a registrare il lock: non è un
+            // errore, il lock impedirà comunque avvii duplicati.
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
+/// Termina tutte le istanze in esecuzione di `debutility-tray`.
+///
+/// Dopo SIGTERM attende la chiusura effettiva e forza con SIGKILL solo i
+/// processi ancora vivi, così al ritorno lo stato risulta già aggiornato.
+pub fn stop_debutility_tray() {
+    let pids = live_debutility_tray_pids_in(Path::new("/proc"));
+    if pids.is_empty() {
+        return;
+    }
+    for pid in &pids {
+        let _ = Command::new("kill").arg(pid).status();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    while std::time::Instant::now() < deadline {
+        if !debutility_tray_running() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    for pid in live_debutility_tray_pids_in(Path::new("/proc")) {
+        let _ = Command::new("kill").args(["-KILL", pid.as_str()]).status();
+    }
+}
+
+/// Marcatore delle righe gestite da DebUtility in `~/.icewm/startup`.
+const DEBUTILITY_TRAY_ICEWM_MARKER: &str = "DebUtility";
+
+/// Percorso del file di autostart utente di `debutility-tray`.
+pub fn debutility_tray_desktop_path() -> PathBuf {
+    PathBuf::from(home()).join(".config").join("autostart").join("debutility-tray.desktop")
+}
+
+/// Percorso del file di avvio di IceWM, se usato.
+pub fn debutility_tray_icewm_startup_path() -> PathBuf {
+    PathBuf::from(home()).join(".icewm").join("startup")
+}
+
+/// `true` se la directory `~/.icewm` esiste oppure viene rilevata una sessione
+/// IceWM tramite le variabili d'ambiente.
+pub fn debutility_tray_icewm_available() -> bool {
+    if Path::new(&home()).join(".icewm").exists() {
+        return true;
+    }
+    for key in ["XDG_CURRENT_DESKTOP", "DESKTOP_SESSION", "XDG_SESSION_DESKTOP"] {
+        if let Ok(value) = std::env::var(key) {
+            if value.to_lowercase().contains("icewm") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// `true` se il tray è abilitato per l'utente (file presente e non `Hidden=true`,
+/// oppure riga attiva in `~/.icewm/startup`).
+pub fn debutility_tray_enabled() -> bool {
+    let desktop_enabled = match std::fs::read_to_string(debutility_tray_desktop_path()) {
+        Ok(text) => !text
+            .lines()
+            .any(|line| line.trim().eq_ignore_ascii_case("Hidden=true")),
+        Err(_) => false,
+    };
+    let icewm_enabled = if debutility_tray_icewm_available() {
+        std::fs::read_to_string(debutility_tray_icewm_startup_path())
+            .map(|text| {
+                text.lines().any(|line| {
+                    let trimmed = line.trim();
+                    !trimmed.starts_with('#')
+                        && trimmed.contains("debutility-tray")
+                        && trimmed.contains(DEBUTILITY_TRAY_ICEWM_MARKER)
+                })
+            })
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    desktop_enabled || icewm_enabled
+}
+
+/// Crea o aggiorna `~/.config/autostart/debutility-tray.desktop` con lo stato
+/// richiesto, senza privilegi di root (la cartella è nella home dell'utente).
+pub fn set_debutility_tray_autostart(enabled: bool, tray_exec: &Path) -> Result<(), String> {
+    let path = debutility_tray_desktop_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("impossibile creare {}: {e}", parent.display()))?;
+    }
+    let content = format!(
+        "[Desktop Entry]\nType=Application\nName=debutility-tray\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled={}\nHidden={}\n",
+        tray_exec.display(),
+        if enabled { "true" } else { "false" },
+        if enabled { "false" } else { "true" }
+    );
+    std::fs::write(&path, content)
+        .map_err(|e| format!("impossibile scrivere {}: {e}", path.display()))?;
+    chown_to_invoking_user(&path);
+
+    // Supporto aggiuntivo per sessioni IceWM pure: aggiorna ~/.icewm/startup
+    // solo se la directory esiste o viene rilevata una sessione IceWM.
+    if debutility_tray_icewm_available() {
+        let startup_path = debutility_tray_icewm_startup_path();
+        if let Some(parent) = startup_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("impossibile creare {}: {e}", parent.display()))?;
+        }
+        let mut lines: Vec<String> = if startup_path.exists() {
+            std::fs::read_to_string(&startup_path)
+                .map_err(|e| format!("impossibile leggere {}: {e}", startup_path.display()))?
+                .lines()
+                .map(|l| l.to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // Rimuovi sempre le righe già gestite da DebUtility per evitare duplicati.
+        lines.retain(|line| {
+            !(line.contains("debutility-tray") && line.contains(DEBUTILITY_TRAY_ICEWM_MARKER))
+        });
+        if enabled {
+            lines.push(format!(
+                "{} >/dev/null 2>&1 &  # {}",
+                tray_exec.display(),
+                DEBUTILITY_TRAY_ICEWM_MARKER
+            ));
+        }
+        let new_content = if lines.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", lines.join("\n"))
+        };
+        std::fs::write(&startup_path, new_content)
+            .map_err(|e| format!("impossibile scrivere {}: {e}", startup_path.display()))?;
+        // Mantieni il bit eseguibile (+x) richiesto da IceWM.
+        if let Ok(meta) = std::fs::metadata(&startup_path) {
+            let mut perms = meta.permissions();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                perms.set_mode(perms.mode() | 0o111);
+            }
+            let _ = std::fs::set_permissions(&startup_path, perms);
+        }
+        chown_to_invoking_user(&startup_path);
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn temp_test_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("debutility-util-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("cartella di test creabile");
-        dir
+    /// Cartella univoca per test: due test paralleli non devono condividere
+    /// (né rimuovere a vicenda) la stessa directory temporanea.
+    fn temp_test_dir() -> crate::test_support::TempDir {
+        crate::test_support::TempDir::new("util-write-atomic")
     }
 
     fn leftover_temps(dir: &Path) -> Vec<PathBuf> {
@@ -501,28 +871,24 @@ mod tests {
 
     #[test]
     fn write_atomic_sostituisce_il_file_senza_lasciare_temporanei() {
-        let dir = temp_test_dir();
-        let path = dir.join("stato.json");
+        let tmp = temp_test_dir();
+        let path = tmp.join("stato.json");
 
         write_atomic(&path, "primo").expect("prima scrittura");
         assert_eq!(std::fs::read_to_string(&path).expect("file scritto"), "primo");
         write_atomic(&path, "secondo").expect("seconda scrittura");
         assert_eq!(std::fs::read_to_string(&path).expect("file aggiornato"), "secondo");
-        assert!(leftover_temps(&dir).is_empty(), "nessun .tmp dopo la rename");
-
-        std::fs::remove_dir_all(&dir).expect("pulizia cartella di test");
+        assert!(leftover_temps(&tmp.path).is_empty(), "nessun .tmp dopo la rename");
     }
 
     #[test]
     fn write_atomic_ripulisce_il_temporaneo_se_la_rename_fallisce() {
-        let dir = temp_test_dir();
-        let target = dir.join("destinazione");
+        let tmp = temp_test_dir();
+        let target = tmp.join("destinazione");
         std::fs::create_dir(&target).expect("directory di destinazione");
 
         assert!(write_atomic(&target, "contenuto").is_err());
-        assert!(leftover_temps(&dir).is_empty(), "nessun .tmp dopo l'errore");
-
-        std::fs::remove_dir_all(&dir).expect("pulizia cartella di test");
+        assert!(leftover_temps(&tmp.path).is_empty(), "nessun .tmp dopo l'errore");
     }
 
     #[test]
@@ -564,4 +930,169 @@ mod tests {
             .map(|s| s.success())
             .unwrap_or(false));
     }
+
+     fn fake_proc_entry(
+         proc_root: &Path,
+         pid: &str,
+         comm: &str,
+         state: char,
+         exe: Option<&Path>,
+     ) {
+         let dir = proc_root.join(pid);
+         std::fs::create_dir_all(&dir).unwrap();
+         std::fs::write(dir.join("stat"), format!("{pid} ({comm}) {state} 1 1 1\n"))
+             .unwrap();
+         std::fs::write(dir.join("comm"), format!("{comm}\n")).unwrap();
+         if let Some(exe) = exe {
+             std::os::unix::fs::symlink(exe, dir.join("exe")).unwrap();
+         }
+     }
+
+     #[test]
+     fn solo_processi_vivi_con_eseguibile_tray_contano() {
+         let tmp = crate::test_support::TempDir::new("tray-proc");
+         let proc_root = tmp.path.join("proc");
+         std::fs::create_dir_all(&proc_root).unwrap();
+         let tray_exe = tmp.path.join("debutility-tray");
+         std::fs::write(&tray_exe, "").unwrap();
+         let gui_exe = tmp.path.join("debutility");
+         std::fs::write(&gui_exe, "").unwrap();
+
+         fake_proc_entry(&proc_root, "100", "debutility-tray", 'S', Some(&tray_exe));
+         // Zombie: conserva il vecchio comm ma il processo è terminato.
+         fake_proc_entry(&proc_root, "101", "debutility-tray", 'Z', Some(&tray_exe));
+         // GUI di DebUtility: nome diverso, non è la tray.
+         fake_proc_entry(&proc_root, "102", "debutility", 'S', Some(&gui_exe));
+         // `/proc/<pid>/exe` non leggibile: si usa comm, ma solo se vivo.
+         fake_proc_entry(&proc_root, "103", "debutility-tray", 'S', None);
+         // Voci non numeriche presenti in /proc.
+         std::fs::create_dir_all(proc_root.join("net")).unwrap();
+
+         let pids = live_debutility_tray_pids_in(&proc_root);
+         assert_eq!(pids.len(), 2, "solo i processi vivi e reali: {pids:?}");
+         assert!(pids.contains(&"100".to_string()));
+         assert!(pids.contains(&"103".to_string()));
+         assert!(!pids.contains(&"101".to_string()), "lo zombie non conta");
+         assert!(!pids.contains(&"102".to_string()), "la GUI non è la tray");
+     }
+
+     #[test]
+     fn stato_processo_estratto_anche_con_parentesi_nel_nome() {
+         assert_eq!(
+             parse_proc_stat_state("42 (debutility-tray) S 1 2 3"),
+             Some('S')
+         );
+         assert_eq!(
+             parse_proc_stat_state("42 (nome (strano)) Z 1"),
+             Some('Z')
+         );
+         assert_eq!(parse_proc_stat_state("riga non valida"), None);
+     }
+
+     #[test]
+     fn lock_di_istanza_conta_solo_se_il_listener_e_attivo() {
+         let tmp = crate::test_support::TempDir::new("tray-lock");
+         assert!(!tray_lock_is_live(&tmp.path.join("manca.sock")));
+
+         let stale = tmp.path.join("stale.sock");
+         std::fs::write(&stale, "").unwrap();
+         assert!(
+             !tray_lock_is_live(&stale),
+             "un file lock residuo non è un'istanza attiva"
+         );
+
+         let live = tmp.path.join("live.sock");
+         let _listener = std::os::unix::net::UnixListener::bind(&live).unwrap();
+         assert!(tray_lock_is_live(&live));
+
+         let paths = debutility_tray_lock_paths_in(
+             Some(Path::new("/run/user/1000")),
+             Some(Path::new("/home/mario")),
+             1000,
+         );
+         assert_eq!(
+             paths,
+             vec![
+                 PathBuf::from("/run/user/1000/debutility-tray-1000.sock"),
+                 PathBuf::from("/home/mario/.cache/debutility/debutility-tray-1000.sock"),
+             ]
+         );
+     }
+
+     #[test]
+     fn avvio_e_checkbox_riflettono_lo_stato_della_tray() {
+         assert!(debutility_tray_start_sensitive(false));
+         assert!(!debutility_tray_start_sensitive(true));
+         assert!(debutility_tray_show_state(true));
+
+         let tmp = crate::test_support::TempDir::new("tray-toggle");
+         let mut guard = crate::test_support::EnvGuard::new(&[
+             "HOME",
+             "PKEXEC_UID",
+             "SUDO_USER",
+             "XDG_CURRENT_DESKTOP",
+             "DESKTOP_SESSION",
+             "XDG_SESSION_DESKTOP",
+         ]);
+         guard.set("HOME", tmp.path.to_str().unwrap());
+         guard.remove("PKEXEC_UID");
+         guard.remove("SUDO_USER");
+         guard.remove("XDG_CURRENT_DESKTOP");
+         guard.remove("DESKTOP_SESSION");
+         guard.remove("XDG_SESSION_DESKTOP");
+         assert!(
+             !debutility_tray_show_state(false),
+             "senza autostart e senza processo la tray è spenta"
+         );
+     }
+
+     #[test]
+     fn debutility_tray_assente_non_genera_avviso() {
+         let mut guard = crate::test_support::EnvGuard::new(&["PATH"]);
+         guard.set("PATH", "");
+         assert!(
+             debutility_tray_executable().is_none(),
+             "senza binario disponibile non deve essere segnalata la tray"
+         );
+     }
+
+
+     #[test]
+     fn icewm_startup_gestisce_abilitazione_disabilitazione() {
+         let tmp = crate::test_support::TempDir::new("icewm-startup");
+         let mut guard = crate::test_support::EnvGuard::new(&["HOME", "PATH", "XDG_CURRENT_DESKTOP"]);
+         guard.set("HOME", tmp.path.to_str().unwrap());
+         guard.remove("XDG_CURRENT_DESKTOP");
+         // Crea la directory ~/.icewm per rendere disponibile il supporto.
+         std::fs::create_dir_all(tmp.path.join(".icewm")).unwrap();
+         let tray_exec = tmp.path.join("debutility-tray");
+         std::fs::write(&tray_exec, "").unwrap();
+
+         // Abilitazione: crea/aggiorna startup, una sola riga gestita, +x.
+         set_debutility_tray_autostart(true, &tray_exec).unwrap();
+         let startup = debutility_tray_icewm_startup_path();
+         let content = std::fs::read_to_string(&startup).unwrap();
+         assert!(content.contains("debutility-tray"));
+         assert!(content.contains("DebUtility"));
+         assert_eq!(content.matches("DebUtility").count(), 1);
+         #[cfg(unix)]
+         {
+             use std::os::unix::fs::PermissionsExt;
+             let mode = std::fs::metadata(&startup).unwrap().permissions().mode();
+             assert!(mode & 0o111 != 0, "startup deve essere eseguibile");
+         }
+         assert!(debutility_tray_enabled());
+
+         // Seconda abilitazione: nessun duplicato.
+         set_debutility_tray_autostart(true, &tray_exec).unwrap();
+         let content2 = std::fs::read_to_string(&startup).unwrap();
+         assert_eq!(content2.matches("DebUtility").count(), 1);
+
+         // Disabilitazione: rimuove la riga gestita.
+         set_debutility_tray_autostart(false, &tray_exec).unwrap();
+         let content3 = std::fs::read_to_string(&startup).unwrap();
+         assert!(!content3.contains("DebUtility"));
+         assert!(!debutility_tray_enabled());
+     }
+
 }

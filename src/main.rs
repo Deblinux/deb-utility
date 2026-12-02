@@ -54,6 +54,7 @@ mod restore_history;
 // normale senza nasconderli nella suite di test.
 #[cfg_attr(not(test), allow(dead_code))]
 mod config_parsers;
+mod system_audit;
 #[cfg(test)]
 mod test_support;
 use eframe::egui;
@@ -234,6 +235,8 @@ pub enum Msg {
     Out(&'static str, String),
     /// Elenco aggiornato delle sorgenti APT selezionabili nella gestione repository.
     RepoEntries(Vec<pages_admin::RepoEntry>),
+    /// Esito della scansione delle righe APT sospette (supporti live, `file:`, `cdrom:`).
+    AptLiveScan(system_audit::ScanResult),
     Net(NetStatus),
     Procs(Vec<ProcRow>),
     Pkgs(Vec<Pkg>),
@@ -374,6 +377,7 @@ fn job_label(key: &'static str) -> &'static str {
         "fixer" => t("Applico la correzione..."),
         "adv_clean" => t("Pulizia dei residui in corso..."),
         "history" => t("Operazione APT in corso..."),
+        "apt_live_audit" => t("Modifica repository in corso..."),
         "quarantine" => t("Operazioni sulla quarantena in corso..."),
         "restore_scan" => t("Ricerca dei punti di ripristino in corso..."),
         "restore_delete" => t("Rimozione dei punti di ripristino in corso..."),
@@ -728,6 +732,12 @@ pub struct App {
     pub system_editor: pages_system_editor::SystemFileEditor,
     pub(crate) apt_audit_file: String,
     pub(crate) apt_audit_pattern: String,
+    /// Righe sospette rilevate dall'audit APT (con selezione per l'azione).
+    apt_live_findings: Vec<system_audit::AptFinding>,
+    /// Esito dell'ultima scansione/azione sull'audit righe sospette.
+    apt_live_msg: Option<(String, bool)>,
+    /// Percorso del file di log del riepilogo diagnostico rapido.
+    diag_log_path: String,
     pub mounts_state: pages_mounts::MountsState,
     slow_diag: Vec<SlowDiagFinding>,
     slow_diag_ran: bool,
@@ -763,10 +773,12 @@ pub struct App {
     timer_loaded: bool,
     /// Versione più recente segnalata dal controllo all'avvio (solo GUI).
     update_available: Option<String>,
+    /// Stato della tray: verificato periodicamente per abilitare/disabilitare l'avvio.
+    tray_running: bool,
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, initial_page: Page) -> Self {
         let cfg = pages_sec::Config::load();
         fonts::install(&cc.egui_ctx);
         ui::apply_theme(&cc.egui_ctx, cfg.dark_mode);
@@ -781,7 +793,7 @@ impl App {
         let snapshot_timeshift = util::run_shell("command -v timeshift >/dev/null 2>&1", false).0;
         let snapshot_snapper = util::run_shell("command -v snapper >/dev/null 2>&1", false).0;
         let mut app = App {
-            page: Page::Dashboard,
+            page: initial_page,
             sub: 0,
             items: cleaner::items(),
             safe_preview: safe_optimize::preview_steps(),
@@ -926,6 +938,9 @@ impl App {
             system_editor: pages_system_editor::SystemFileEditor::new(),  
             apt_audit_file: String::new(),
             apt_audit_pattern: String::new(),
+            apt_live_findings: Vec::new(),
+            apt_live_msg: None,
+            diag_log_path: format!("{home}/debutility-diag.log"),
             mounts_state: pages_mounts::MountsState::default(),  
             slow_diag: Vec::new(),
             slow_diag_ran: false,   
@@ -954,6 +969,7 @@ impl App {
             timer_msg: None,
             timer_loaded: false,
             update_available: None,
+            tray_running: util::debutility_tray_running(),
         };
         app.system_editor.load_file("/etc/fstab");
         let ctx = cc.egui_ctx.clone();
@@ -1747,6 +1763,20 @@ impl App {
                     self.live.remove(k);
                 }
                 Msg::RepoEntries(entries) => self.repo_entries = entries,
+                Msg::AptLiveScan(result) => {
+                    let errors = result.errors.clone();
+                    self.apt_live_findings = result.findings;
+                    if !errors.is_empty() {
+                        self.apt_live_msg = Some((errors.join(" | "), true));
+                    } else if self.apt_live_findings.is_empty() {
+                        self.apt_live_msg = Some((
+                            t("Nessuna riga sospetta rilevata.").to_string(),
+                            false,
+                        ));
+                    } else {
+                        self.apt_live_msg = None;
+                    }
+                }
                 Msg::Live(k, text, commit) => {
                     if commit {
                         let o = self.out.entry(k).or_default();
@@ -3813,6 +3843,7 @@ impl eframe::App for App {
         if self.last_refresh.elapsed() > Duration::from_secs(1) {
             self.info.refresh();
             self.last_refresh = Instant::now();
+            self.tray_running = util::debutility_tray_running();
             let cpu = (self.info.sys.global_cpu_usage() / 100.0).clamp(0.0, 1.0);
             let ram = (self.info.sys.used_memory() as f32 / self.info.sys.total_memory().max(1) as f32).min(1.0);
             for (h, v) in [(&mut self.cpu_hist, cpu), (&mut self.ram_hist, ram)] {
@@ -4071,6 +4102,8 @@ impl eframe::App for App {
                        self.ui_gpg_keys(ui, ctx);
                        ui.add_space(6.0);
                        self.ui_apt_sources_audit(ui, ctx);
+                       ui.add_space(6.0);
+                       self.ui_apt_live_audit(ui, ctx);
                     }
                     Page::Startup => self.ui_startup(ui, ctx),
                     Page::Boot => self.ui_boot(ui, ctx),
@@ -4079,7 +4112,7 @@ impl eframe::App for App {
                     Page::Backup => self.ui_backup(ui, ctx),
                     Page::Log => self.ui_log(ui, ctx),
                     Page::Shredder => self.ui_shredder(ui, ctx),
-                    Page::Settings => self.ui_settings(ui),
+                    Page::Settings => self.ui_settings(ui, ctx),
                     Page::Guide => self.ui_guide(ui),
                     Page::About => self.ui_about(ui, ctx),
                     Page::Duplicates => self.ui_duplicates(ui, ctx),
@@ -4093,7 +4126,11 @@ impl eframe::App for App {
                     Page::Synaptic => self.ui_synaptic(ui, ctx),
                     Page::History => self.ui_history(ui, ctx),
                     Page::AdvancedCleaner => self.ui_advanced_cleaner(ui, ctx),
-                    Page::Report => self.ui_report(ui, ctx),
+                                        Page::Report => {
+                        self.ui_report(ui, ctx);
+                        ui.add_space(6.0);
+                        self.ui_quick_diagnostic(ui, ctx);
+                    }
                     Page::DiskAnalyzer => self.ui_disk_analyzer(ui, ctx),
                     Page::DiskTreemap => self.ui_disk_treemap(ui, ctx),
                     Page::MenuEditor => self.ui_menu_editor(ui),
@@ -4177,7 +4214,7 @@ mod cli {
     const EXIT_ERROR: i32 = 1;
     const EXIT_USAGE: i32 = 2;
 
-    #[derive(Default)]
+    #[derive(Default, Debug, PartialEq, Eq)]
     struct Args {
         scan: bool,
         clean: bool,
@@ -4199,6 +4236,112 @@ mod cli {
                 "scan"
             }
         }
+    }
+
+    /// Scheda iniziale della GUI richiesta dalla riga di comando.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum GuiTab {
+        Dashboard,
+        Updates,
+        Fixer,
+        Clean,
+    }
+
+    impl GuiTab {
+        fn page(self) -> crate::Page {
+            match self {
+                GuiTab::Dashboard => crate::Page::Dashboard,
+                GuiTab::Updates => crate::Page::Updates,
+                GuiTab::Fixer => crate::Page::Fixer,
+                GuiTab::Clean => crate::Page::Cleaner,
+            }
+        }
+    }
+
+    /// Risultato del parsing completo di argv, privo di effetti collaterali.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Request {
+        Gui(GuiTab),
+        Help,
+        Version,
+        Headless(Args),
+    }
+
+    /// Converte il valore di `--tab` senza toccare filesystem o processi.
+    fn parse_tab(value: &str) -> Result<GuiTab, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "updates" => Ok(GuiTab::Updates),
+            "fixer" => Ok(GuiTab::Fixer),
+            "clean" => Ok(GuiTab::Clean),
+            other => Err(tf(
+                "Valore non valido per --tab: {}. Usa updates, fixer o clean.",
+                &[&other],
+            )),
+        }
+    }
+
+    /// Parsing puro e completo: riconosce i flag GUI, aiuto e versione, e
+    /// delega a `parse` solo gli argomenti della modalità headless.
+    fn parse_cli(raw: &[String]) -> Result<Request, String> {
+        let mut tab: Option<GuiTab> = None;
+        let mut help = false;
+        let mut version = false;
+        let mut headless: Vec<String> = Vec::new();
+        let mut i = 0;
+        while i < raw.len() {
+            let arg = raw[i].as_str();
+            let requested = match arg {
+                "-h" | "--help" => {
+                    help = true;
+                    None
+                }
+                "-V" | "--version" => {
+                    version = true;
+                    None
+                }
+                "--updates" => Some(GuiTab::Updates),
+                "--fixer" => Some(GuiTab::Fixer),
+                "--clean-ui" => Some(GuiTab::Clean),
+                "--tab" => {
+                    i += 1;
+                    let value = raw.get(i).ok_or_else(|| {
+                        t("--tab richiede un valore: updates, fixer o clean.").to_string()
+                    })?;
+                    Some(parse_tab(value)?)
+                }
+                other if other.starts_with("--tab=") => Some(parse_tab(&other["--tab=".len()..])?),
+                other => {
+                    headless.push(other.to_string());
+                    None
+                }
+            };
+            if let Some(new_tab) = requested {
+                if let Some(old_tab) = tab {
+                    if old_tab != new_tab {
+                        return Err(t("Schede GUI in conflitto: specifica una sola scheda tra --updates, --fixer, --clean-ui e --tab.").to_string());
+                    }
+                }
+                tab = Some(new_tab);
+            }
+            i += 1;
+        }
+
+        if help {
+            return Ok(Request::Help);
+        }
+        if version {
+            return Ok(Request::Version);
+        }
+        if let Some(tab) = tab {
+            if !headless.is_empty() {
+                return Err(t("Le opzioni per aprire una scheda della GUI non possono essere combinate con le opzioni headless.").to_string());
+            }
+            return Ok(Request::Gui(tab));
+        }
+        if headless.is_empty() {
+            return Ok(Request::Gui(GuiTab::Dashboard));
+        }
+        Ok(Request::Headless(parse(&headless)?))
     }
 
     /// Solo `clean` può scrivere: `scan` e `dry-run` restano in sola lettura.
@@ -4250,51 +4393,53 @@ mod cli {
         }
     }
 
-    /// Gestisce gli argomenti: ritorna solo se deve essere avviata la GUI.
-    pub fn handle() {
+    /// Gestisce gli argomenti: per la GUI ritorna la scheda iniziale, per la
+    /// modalità headless stampa l'eventuale errore ed esce sempre con `exit`.
+    pub fn handle() -> crate::Page {
         let raw: Vec<String> = std::env::args().skip(1).collect();
-        if raw.is_empty() {
-            return;
-        }
         crate::i18n::set_lang(crate::i18n::detect());
 
-        if raw.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
-            println!("{}", help_text());
-            std::process::exit(EXIT_OK);
-        }
-        if raw.iter().any(|a| matches!(a.as_str(), "-V" | "--version")) {
-            println!("DebUtility {}", APP_VERSION);
-            std::process::exit(EXIT_OK);
-        }
-
-        let args = match parse(&raw) {
-            Ok(args) => args,
+        let request = match parse_cli(&raw) {
+            Ok(request) => request,
             Err(msg) => usage_error(msg),
         };
-        let selection = build_selection(&args);
-        let mode = args.mode();
-        let mut report = collect(mode != "scan", &selection);
-        let ok = if needs_write(mode) {
-            execute_clean(&mut report, &selection)
-        } else {
-            true
-        };
-        print_report(mode, &report, args.json, ok, &selection);
-        if args.json && mode == "clean" {
-            let run = timers_state::LastRun {
-                timestamp: util::timestamp(),
-                status: if ok { "ok" } else { "error" }.to_string(),
-                exit_code: if ok { EXIT_OK } else { EXIT_ERROR },
-                freed_bytes: report.freed_bytes.unwrap_or_else(|| report.total_bytes()),
-                freed_human: cleaner::fmt_bytes(report.freed_bytes.unwrap_or_else(|| report.total_bytes())),
-                selected: selection.ids.clone(),
-                warnings: report.warnings.clone(),
-            };
-            if let Err(e) = timers_state::save_last_run(&run, &report.logs) {
-                eprintln!("{}", tf("Impossibile salvare lo stato della pulizia: {}", &[&e]));
+        match request {
+            Request::Gui(tab) => tab.page(),
+            Request::Help => {
+                println!("{}", help_text());
+                std::process::exit(EXIT_OK);
+            }
+            Request::Version => {
+                println!("DebUtility {}", APP_VERSION);
+                std::process::exit(EXIT_OK);
+            }
+            Request::Headless(args) => {
+                let selection = build_selection(&args);
+                let mode = args.mode();
+                let mut report = collect(mode != "scan", &selection);
+                let ok = if needs_write(mode) {
+                    execute_clean(&mut report, &selection)
+                } else {
+                    true
+                };
+                print_report(mode, &report, args.json, ok, &selection);
+                if args.json && mode == "clean" {
+                    let run = timers_state::LastRun {
+                        timestamp: util::timestamp(),
+                        status: if ok { "ok" } else { "error" }.to_string(),
+                        exit_code: if ok { EXIT_OK } else { EXIT_ERROR },
+                        freed_bytes: report.freed_bytes.unwrap_or_else(|| report.total_bytes()),
+                        freed_human: cleaner::fmt_bytes(report.freed_bytes.unwrap_or_else(|| report.total_bytes())),
+                        selected: selection.ids.clone(),
+                        warnings: report.warnings.clone(),
+                    };
+                    if let Err(e) = timers_state::save_last_run(&run, &report.logs) {
+                        eprintln!("{}", tf("Impossibile salvare lo stato della pulizia: {}", &[&e]));
+                    }
+                }
+                std::process::exit(if ok { EXIT_OK } else { EXIT_ERROR });
             }
         }
-        std::process::exit(if ok { EXIT_OK } else { EXIT_ERROR });
     }
 
     /// Interpreta e valida gli argomenti senza effetti collaterali: `handle`
@@ -4408,12 +4553,18 @@ mod cli {
             t("  debutility --scan [--json]     Scansione sicura e riepilogo").to_string(),
             t("  debutility --clean --yes       Pulizia sicura non interattiva").to_string(),
             t("  debutility --dry-run           Anteprima senza eliminare nulla").to_string(),
+            t("  debutility --updates / --fixer / --clean-ui   Apri direttamente la scheda indicata nella GUI").to_string(),
+            t("  debutility --tab <updates|fixer|clean>        Alias equivalente per la scheda GUI").to_string(),
             String::new(),
             t("Opzioni:").to_string(),
             t("  -h, --help     Mostra questo aiuto ed esce").to_string(),
             t("  -V, --version  Mostra la versione ed esce").to_string(),
             t("  --json         Output JSON strutturato per script").to_string(),
             t("  --yes          Conferma esplicita richiesta da --clean").to_string(),
+            t("  --updates        Apri la GUI sulla scheda Aggiornamenti").to_string(),
+            t("  --fixer          Apri la GUI sulla scheda Fixer").to_string(),
+            t("  --clean-ui       Apri la GUI sulla scheda Pulizia (non avvia la pulizia)").to_string(),
+            t("  --tab <nome>     Alias: updates, fixer o clean").to_string(),
             t("  --include=ID1,ID2   Limita la pulizia alle categorie indicate").to_string(),
             t("  --exclude=ID1,ID2   Esclude categorie dalla selezione predefinita").to_string(),
             String::new(),
@@ -4805,6 +4956,87 @@ mod cli {
             );
         }
 
+        fn parse_cli_args(raw: &[&str]) -> Result<Request, String> {
+            parse_cli(&raw.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        }
+
+        #[test]
+        fn flag_gui_scelgono_la_scheda_iniziale() {
+            assert_eq!(parse_cli_args(&[]).unwrap(), Request::Gui(GuiTab::Dashboard));
+            assert_eq!(
+                parse_cli_args(&["--updates"]).unwrap(),
+                Request::Gui(GuiTab::Updates)
+            );
+            assert_eq!(
+                parse_cli_args(&["--fixer"]).unwrap(),
+                Request::Gui(GuiTab::Fixer)
+            );
+            assert_eq!(
+                parse_cli_args(&["--clean-ui"]).unwrap(),
+                Request::Gui(GuiTab::Clean)
+            );
+            for value in ["updates", "fixer", "clean"] {
+                assert_eq!(
+                    parse_cli_args(&["--tab", value]).unwrap(),
+                    parse_cli_args(&[&format!("--tab={value}")]).unwrap(),
+                    "--tab <valore> e --tab=<valore> devono essere equivalenti"
+                );
+            }
+            assert_eq!(
+                parse_cli_args(&["--tab", "UPDATES"]).unwrap(),
+                Request::Gui(GuiTab::Updates)
+            );
+            assert!(matches!(GuiTab::Updates.page(), crate::Page::Updates));
+            assert!(matches!(GuiTab::Fixer.page(), crate::Page::Fixer));
+            assert!(matches!(GuiTab::Clean.page(), crate::Page::Cleaner));
+        }
+
+        #[test]
+        fn parsing_headless_resta_invariante() {
+            assert_eq!(
+                parse_cli_args(&["--scan"]).unwrap(),
+                Request::Headless(Args {
+                    scan: true,
+                    ..Args::default()
+                })
+            );
+            assert_eq!(
+                parse_cli_args(&["--clean", "--yes"]).unwrap(),
+                Request::Headless(Args {
+                    clean: true,
+                    yes: true,
+                    ..Args::default()
+                })
+            );
+            assert_eq!(parse_cli_args(&["-h"]).unwrap(), Request::Help);
+            assert_eq!(parse_cli_args(&["--help"]).unwrap(), Request::Help);
+            assert_eq!(parse_cli_args(&["-V"]).unwrap(), Request::Version);
+        }
+
+        #[test]
+        fn help_elenca_le_nuove_opzioni_gui() {
+            let help = help_text();
+            for option in ["--updates", "--fixer", "--clean-ui", "--tab"] {
+                assert!(help.contains(option), "l'aiuto deve citare {option}");
+            }
+            assert!(help.contains("--clean --yes"), "la pulizia headless resta invariata");
+        }
+
+        #[test]
+        fn flag_gui_non_combinabili_con_headless_o_tra_loro() {
+            assert!(parse_cli_args(&["--updates", "--clean", "--yes"]).is_err());
+            assert!(parse_cli_args(&["--clean-ui", "--scan"]).is_err());
+            assert!(parse_cli_args(&["--updates", "--fixer"]).is_err());
+            assert!(parse_cli_args(&["--tab"]).is_err());
+            assert!(parse_cli_args(&["--tab", "sconosciuto"]).is_err());
+            assert!(parse_cli_args(&["--sconosciuto"]).is_err());
+            // L'aiuto ha priorità come prima della refactorizzazione.
+            assert_eq!(
+                parse_cli_args(&["--scan", "--help"]).unwrap(),
+                Request::Help
+            );
+        }
+
         #[test]
         fn output_json_e_valido_con_caratteri_speciali() {
             assert_eq!(jstr("a\"b\\c\nd\te\r\u{1}"), "\"a\\\"b\\\\c\\nd\\te\\r\\u0001\"");
@@ -5084,7 +5316,7 @@ fn main() -> eframe::Result<()> {
 
     // Modalità CLI/headless: nessuna GUI, nessun lock di istanza e nessun
     // controllo su DISPLAY/WAYLAND_DISPLAY deve precedere questi comandi.
-    cli::handle();
+    let initial_page = cli::handle();
 
     // L'avvio automatico come root è stato rimosso: i privilegi sono richiesti
     // solo dalle singole operazioni tramite pkexec. Il cfg resta in App::new().
@@ -5125,5 +5357,9 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([800.0, 560.0]),
         ..Default::default()
     };
-    eframe::run_native("DebUtility", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native(
+        "DebUtility",
+        options,
+        Box::new(move |cc| Ok(Box::new(App::new(cc, initial_page)))),
+    )
 }

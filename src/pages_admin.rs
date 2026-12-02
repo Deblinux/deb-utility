@@ -392,6 +392,29 @@ fn grub_menu_entries() -> (Vec<GrubMenuEntry>, bool) {
     }
 }
 
+/// GRUB non avvia un'intestazione di sottomenu: vi entra e seleziona la prima
+/// voce avviabile. Evidenzia quindi quella voce, non l'intestazione.
+fn first_bootable_in_group(entries: &[GrubMenuEntry], start: usize) -> usize {
+    if start >= entries.len() {
+        return 0;
+    }
+    if entries.get(start).is_some_and(|e| e.boot_index.is_some()) {
+        return start;
+    }
+    let end = entries
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, e)| e.indent == 0)
+        .map(|(i, _)| i)
+        .unwrap_or(entries.len());
+    entries[start + 1..end]
+        .iter()
+        .position(|e| e.boot_index.is_some())
+        .map(|i| start + 1 + i)
+        .unwrap_or(start)
+}
+
 /// Indice della voce selezionata, in base a `GRUB_DEFAULT` (anche `N>M` e `saved`).
 fn grub_default_index(entries: &[GrubMenuEntry], cfg: &str, env: &str) -> usize {
     let default = config_parsers::grub_value(cfg, "GRUB_DEFAULT");
@@ -422,32 +445,35 @@ fn grub_default_index(entries: &[GrubMenuEntry], cfg: &str, env: &str) -> usize 
                     .filter(|(_, e)| e.boot_index.is_some())
                     .nth(inner)
                     .map(|(i, _)| start + 1 + i);
-                return found.unwrap_or(start);
+                return found.unwrap_or_else(|| first_bootable_in_group(entries, start));
             }
             return 0;
         }
     }
     if let Ok(n) = default.parse::<usize>() {
         // GRUB conta anche le intestazioni di sottomenu tra le voci di primo livello.
-        return entries
+        let start = entries
             .iter()
             .enumerate()
             .filter(|(_, e)| e.indent == 0)
             .nth(n)
             .map(|(i, _)| i)
             .unwrap_or(0);
+        return first_bootable_in_group(entries, start);
     }
     if default == "saved" {
         let saved = config_parsers::grub_value(env, "saved_entry");
-        return entries
+        let found = entries
             .iter()
             .position(|e| e.id.as_deref() == Some(saved.as_str()) || e.label == saved)
             .unwrap_or(0);
+        return first_bootable_in_group(entries, found);
     }
-    entries
+    let found = entries
         .iter()
         .position(|e| e.id.as_deref() == Some(default) || e.label == default)
-        .unwrap_or(0)
+        .unwrap_or(0);
+    first_bootable_in_group(entries, found)
 }
 
 fn grub_suggestions(hw: &str) -> Vec<(&'static str, &'static str)> {
@@ -464,6 +490,43 @@ fn grub_suggestions(hw: &str) -> Vec<(&'static str, &'static str)> {
     sugg
 }
 
+/// Caratteri non ammessi nella riga di parametri, in forma leggibile.
+/// La whitelist è volutamente stretta: il valore finisce in uno script di shell.
+fn grub_invalid_chars(line: &str) -> String {
+    line.chars()
+        .filter(|c| !c.is_ascii_alphanumeric() && !" _=.,:-".contains(*c))
+        .map(|c| c.escape_default().to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Differenza dei parametri e riga di comando simulata: funzione pura, usata
+/// dall'anteprima e verificabile senza leggere o scrivere file di sistema.
+fn grub_cmdline_diff(
+    old_line: &str,
+    new_line: &str,
+    current: &str,
+) -> (Vec<String>, Vec<String>, String) {
+    let old_tokens: Vec<&str> = old_line.split_whitespace().collect();
+    let new_tokens: Vec<&str> = new_line.split_whitespace().collect();
+    let added: Vec<String> =
+        new_tokens.iter().filter(|x| !old_tokens.contains(x)).map(|x| x.to_string()).collect();
+    let removed: Vec<String> =
+        old_tokens.iter().filter(|x| !new_tokens.contains(x)).map(|x| x.to_string()).collect();
+
+    let mut after: Vec<String> = current
+        .split_whitespace()
+        .filter(|x| !removed.iter().any(|r| r == x))
+        .map(str::to_string)
+        .collect();
+    for a in &added {
+        if !after.iter().any(|x| x == a) {
+            after.push(a.clone());
+        }
+    }
+    (added, removed, after.join(" "))
+}
+
 /// Tutti i dati dell'anteprima, ricalcolati dalla riga correntemente modificata.
 fn grub_preview_data(new_line: &str) -> GrubPreviewData {
     let old_line = read_grub_line();
@@ -472,23 +535,8 @@ fn grub_preview_data(new_line: &str) -> GrubPreviewData {
     let cfg = fs::read_to_string("/etc/default/grub").unwrap_or_default();
     let env = fs::read_to_string("/boot/grub/grubenv").unwrap_or_default();
     let default_index = grub_default_index(&entries, &cfg, &env);
-
-    let old_tokens: Vec<&str> = old_line.split_whitespace().collect();
-    let new_tokens: Vec<&str> = new_line.split_whitespace().collect();
-    let added: Vec<String> =
-        new_tokens.iter().filter(|x| !old_tokens.contains(x)).map(|x| x.to_string()).collect();
-    let removed: Vec<String> =
-        old_tokens.iter().filter(|x| !new_tokens.contains(x)).map(|x| x.to_string()).collect();
-
     let current = fs::read_to_string("/proc/cmdline").unwrap_or_default();
-    let mut after: Vec<&str> =
-        current.split_whitespace().filter(|x| !removed.iter().any(|r| r == x)).collect();
-    for a in &added {
-        if !after.iter().any(|x| x == a) {
-            after.push(a.as_str());
-        }
-    }
-    let after_cmdline = after.join(" ");
+    let (added, removed, after_cmdline) = grub_cmdline_diff(&old_line, &new_line, &current);
 
     GrubPreviewData {
         entries,
@@ -1201,13 +1249,7 @@ ui.add_space(3.0);
                 }
             }
         });
-        let invalid: String = self
-            .grub_line
-            .chars()
-            .filter(|c| !c.is_ascii_alphanumeric() && !" _=.,:-".contains(*c))
-            .map(|c| c.escape_default().to_string())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let invalid = grub_invalid_chars(&self.grub_line);
         let valid = invalid.is_empty();
         if !valid {
             ui::card(ui, |ui| {
@@ -1749,12 +1791,24 @@ mod tests {
     fn grub_default_handles_top_level_submenu_and_nested_selection() {
         let entries = fallback_grub_entries();
         assert_eq!(grub_default_index(&entries, "GRUB_DEFAULT=0\n", ""), 0);
-        // 1 è «Advanced options», cioè l'intestazione di sottomenu.
-        assert_eq!(grub_default_index(&entries, "GRUB_DEFAULT=1\n", ""), 1);
+        // 1 è «Advanced options»: GRUB entra nel sottomenu e avvia la prima voce.
+        assert_eq!(grub_default_index(&entries, "GRUB_DEFAULT=1\n", ""), 2);
         // 1>1 seleziona la voce di recupero dentro «Advanced options».
         assert_eq!(grub_default_index(&entries, "GRUB_DEFAULT=1>1\n", ""), 3);
         let saved = format!("saved_entry={}\n", entries[2].label);
         assert_eq!(grub_default_index(&entries, "GRUB_DEFAULT=saved\n", &saved), 2);
+    }
+
+    #[test]
+    fn grub_default_submenu_evidenzia_prima_voce_avviabile() {
+        let entries = fallback_grub_entries();
+        // L'intestazione di sottomenu non è avviabile: va evidenziata la voce
+        // interna che GRUB selezionerebbe.
+        assert_eq!(grub_default_index(&entries, "GRUB_DEFAULT=1\n", ""), 2);
+        let saved = format!("saved_entry={}\n", entries[1].label);
+        assert_eq!(grub_default_index(&entries, "GRUB_DEFAULT=saved\n", &saved), 2);
+        assert_eq!(grub_default_index(&entries, "GRUB_DEFAULT=1>99\n", ""), 2);
+        assert_eq!(grub_default_index(&entries, "GRUB_DEFAULT=99\n", ""), 0);
     }
 
     #[test]
@@ -1764,5 +1818,54 @@ mod tests {
         let intel = grub_suggestions("Intel Corporation UHD Graphics");
         assert!(!intel.iter().any(|(tok, _)| *tok == "nvidia-drm.modeset=1"));
         assert!(intel.iter().any(|(tok, _)| *tok == "zswap.enabled=1"));
+        assert!(intel.iter().any(|(tok, _)| *tok == "nomodeset"));
+    }
+
+    #[test]
+    fn grub_validazione_blocca_caratteri_di_shell() {
+        assert_eq!(
+            grub_invalid_chars("quiet splash nomodeset zswap.enabled=1 nvidia-drm.modeset=1"),
+            ""
+        );
+        assert_eq!(grub_invalid_chars("quiet,.:-_= 42"), "");
+        let invalid = grub_invalid_chars("quiet; $(id) 'x' \"y\" /etc > & | `cmd` \\");
+        for c in [';', '$', '\'', '"', '/', '>', '&', '|', '`', '\\'] {
+            assert!(invalid.contains(c), "carattere non segnalato: {c}");
+        }
+        assert!(!grub_invalid_chars("quiet è").is_empty());
+    }
+
+    #[test]
+    fn grub_diff_mostra_parametri_aggiunti_e_rimossi() {
+        let current = "BOOT_IMAGE=/vmlinuz root=UUID=abc ro quiet splash";
+        let (added, removed, after) = grub_cmdline_diff(
+            "quiet splash",
+            "quiet zswap.enabled=1 nvidia-drm.modeset=1 nomodeset",
+            current,
+        );
+        assert_eq!(added, vec!["zswap.enabled=1", "nvidia-drm.modeset=1", "nomodeset"]);
+        assert_eq!(removed, vec!["splash"]);
+        assert_eq!(
+            after,
+            "BOOT_IMAGE=/vmlinuz root=UUID=abc ro quiet zswap.enabled=1 nvidia-drm.modeset=1 nomodeset"
+        );
+    }
+
+    #[test]
+    fn grub_preview_non_esegue_comandi_ne_scrive() {
+        let src = include_str!("pages_admin.rs");
+        let data_start = src.find("fn grub_preview_data(").expect("funzione preview");
+        let data_end = src.find("/// Menu GRUB simulato").expect("inizio disegno preview");
+        let draw_start = src.find("fn draw_grub_preview(").expect("funzione disegno");
+        let draw_end = src.find("/// Traduce i dettagli dei controlli").expect("fine blocco preview");
+        let preview = format!("{}{}", &src[data_start..data_end], &src[draw_start..draw_end]);
+        for forbidden in [
+            "Command::new", "run_shell", "run_stream", "pkexec", "sudo", "update-grub",
+            "grub-mkconfig", "fs::write", "write_atomic",
+        ] {
+            assert!(!preview.contains(forbidden), "operazione non readonly nella preview: {forbidden}");
+        }
+        assert!(src.contains("fs::read_to_string(\"/boot/grub/grub.cfg\")"));
+        assert!(src.contains("fn fallback_grub_entries()"));
     }
 }

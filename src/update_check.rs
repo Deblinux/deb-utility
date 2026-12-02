@@ -109,8 +109,8 @@ mod tests {
 
     #[test]
     fn tag_name_legge_il_valore_della_risposta_github() {
-        let body = r#"{"tag_name": "v0.4.0", "draft": false}"#;
-        assert_eq!(tag_name(body).as_deref(), Some("v0.4.0"));
+        let body = r#"{"tag_name": "v0.5.0", "draft": false}"#;
+        assert_eq!(tag_name(body).as_deref(), Some("v0.5.0"));
     }
 
     #[test]
@@ -130,12 +130,12 @@ mod tests {
 
     #[test]
     fn confronto_versioni_ignora_prefissi_e_suffissi() {
-        assert!(newer("v0.4.0", "0.3.0"));
-        assert!(newer("release-0.4.0", "0.3.0"));
+        assert!(newer("v0.5.0", "0.3.0"));
+        assert!(newer("release-0.5.0", "0.3.0"));
         assert!(newer("1.2.3-rc1", "1.2.2"));
         assert!(newer("1.10.0", "1.9.9"));
         assert!(!newer("v0.3.0", "0.3.0"));
-        assert!(!newer("0.3.0", "0.4.0"));
+        assert!(!newer("0.3.0", "0.5.0"));
         assert!(!newer("1.2.3", "1.2.3-rc1"));
     }
 }

@@ -546,3 +546,130 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{EnvGuard, TempDir};
+
+    /// State e permessi isolati: nessun test tocca la home reale o `/etc`.
+    fn sandbox(label: &str) -> (EnvGuard, TempDir) {
+        let mut env = EnvGuard::new(&[
+            "XDG_STATE_HOME",
+            "PKEXEC_UID",
+            "PKEXEC_GID",
+            "SUDO_UID",
+            "SUDO_GID",
+        ]);
+        let tmp = TempDir::new(label);
+        env.set("XDG_STATE_HOME", &tmp.path.to_string_lossy());
+        for key in ["PKEXEC_UID", "PKEXEC_GID", "SUDO_UID", "SUDO_GID"] {
+            env.remove(key);
+        }
+        (env, tmp)
+    }
+
+    #[test]
+    fn ripristino_non_sovrascrive_file_gia_esistente() {
+        let (_env, tmp) = sandbox("quarantine-restore");
+        let original = tmp.path.join("file.txt");
+        fs::write(&original, "contenuto originale").expect("file iniziale");
+        let (moved, failed) = quarantine_files(&[original.clone()], "test", false).expect("quarantena");
+        assert_eq!((moved, failed), (1, 0));
+        let items = load().expect("manifesto");
+        assert_eq!(items.len(), 1);
+        let stored = stored_path(&items[0]).expect("percorso quarantena");
+        assert!(stored.is_file());
+
+        // Il file ricompare prima del ripristino: non deve essere sovrascritto.
+        fs::write(&original, "file nuovo").expect("file ricreato");
+        let err = restore(&items[0].id).expect_err("ripristino deve rifiutare");
+        assert!(err.contains("Esiste già un file"), "{err}");
+        assert_eq!(fs::read_to_string(&original).expect("file dopo errore"), "file nuovo");
+        assert!(stored.is_file(), "il file deve restare in quarantena");
+        assert_eq!(load().expect("manifesto dopo errore").len(), 1);
+    }
+
+    #[test]
+    fn ripristino_rifiuta_symlink_pendente() {
+        let (_env, tmp) = sandbox("quarantine-symlink");
+        let original = tmp.path.join("link.txt");
+        fs::write(&original, "contenuto originale").expect("file iniziale");
+        quarantine_files(&[original.clone()], "test", false).expect("quarantena");
+        let items = load().expect("manifesto");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tmp.path.join("bersaglio-inesistente"), &original)
+            .expect("symlink pendente");
+        #[cfg(not(unix))]
+        fs::write(&original, "file ricreato").expect("file ricreato");
+
+        let err = restore(&items[0].id).expect_err("ripristino deve rifiutare");
+        assert!(err.contains("Esiste già un file"), "{err}");
+        assert!(stored_path(&items[0]).expect("percorso quarantena").is_file());
+    }
+
+    #[test]
+    fn ripristino_riporta_file_e_rimuove_la_voce() {
+        let (_env, tmp) = sandbox("quarantine-ok");
+        let original = tmp.path.join("file.txt");
+        fs::write(&original, "contenuto originale").expect("file iniziale");
+        quarantine_files(&[original.clone()], "test", false).expect("quarantena");
+        let items = load().expect("manifesto");
+        let stored = stored_path(&items[0]).expect("percorso quarantena");
+
+        assert!(restore(&items[0].id).is_ok());
+        assert_eq!(fs::read_to_string(&original).expect("file ripristinato"), "contenuto originale");
+        assert!(!stored.exists());
+        assert!(load().expect("manifesto dopo ripristino").is_empty());
+    }
+
+    #[test]
+    fn ritenzione_sette_giorni_e_conteggio_giorni() {
+        let item = Item {
+            id: "id".to_string(),
+            original_path: "/tmp/file".to_string(),
+            stored_name: "id".to_string(),
+            date: String::new(),
+            epoch: now_epoch(),
+            size: 0,
+            module: "test".to_string(),
+            privileged: false,
+        };
+        assert!(!is_expired(&item));
+        assert_eq!(days_left(&item), RETENTION_DAYS);
+
+        let mut boundary = item.clone();
+        boundary.epoch = now_epoch().saturating_sub(RETENTION_DAYS * DAY_SECS);
+        assert!(is_expired(&boundary));
+        assert_eq!(days_left(&boundary), 0);
+
+        let mut old = item;
+        old.epoch = now_epoch().saturating_sub(RETENTION_DAYS * DAY_SECS + 1);
+        assert!(is_expired(&old));
+        assert_eq!(days_left(&old), 0);
+    }
+
+    #[test]
+    fn purga_elimina_solo_le_voci_scadute() {
+        let (_env, tmp) = sandbox("quarantine-purge");
+        let a = tmp.path.join("a.txt");
+        let b = tmp.path.join("b.txt");
+        fs::write(&a, "a").expect("file a");
+        fs::write(&b, "b").expect("file b");
+        quarantine_files(&[a.clone(), b.clone()], "test", false).expect("quarantena");
+        let mut items = load().expect("manifesto");
+        assert_eq!(items.len(), 2);
+        let expired_id = items[0].id.clone();
+        let expired = stored_path(&items[0]).expect("percorso scaduto");
+        let kept = stored_path(&items[1]).expect("percorso valido");
+        items[0].epoch = now_epoch().saturating_sub(RETENTION_DAYS * DAY_SECS + 1);
+        save(&items).expect("manifesto con scadenza");
+
+        assert_eq!(purge_expired().expect("purga"), 1);
+        assert!(!expired.exists());
+        assert!(kept.is_file());
+        let left = load().expect("manifesto dopo purga");
+        assert_eq!(left.len(), 1);
+        assert_ne!(left[0].id, expired_id);
+    }
+}
