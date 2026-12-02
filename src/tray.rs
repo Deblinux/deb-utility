@@ -21,6 +21,10 @@
 //! figli viene verificato il lock di istanza singola usato da DebUtility
 //! (`debutility-single-instance-<uid>.sock`). Il controllo gira sul loop GTK
 //! ogni 500 ms, così le voci si riabilitano appena l'app viene chiusa.
+//!
+//! La voce «Esci» disattiva l'autostart della tray con la stessa logica della
+//! casella in Impostazioni di DebUtility: `Hidden=true` nel file desktop e
+//! rimozione della riga gestita da `~/.icewm/startup`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -40,6 +44,17 @@ use std::time::Duration;
 use gtk::prelude::*;
 use glib::translate::ToGlibPtr;
 use std::ffi::{c_uint, CString};
+
+// Riusa esattamente le stesse funzioni di autostart usate da DebUtility
+// (`src/util.rs`): in questo modo l'uscita dalla tray disattiva sia il file
+// `~/.config/autostart/debutility-tray.desktop` sia la riga in `~/.icewm/startup`.
+#[allow(dead_code)]
+#[path = "util.rs"]
+mod util;
+
+#[cfg(test)]
+#[path = "test_support.rs"]
+mod test_support;
 
 /// Primo controllo dopo pochi secondi: il desktop e D-Bus devono già essere attivi.
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(5);
@@ -940,6 +955,30 @@ fn append_launch_item(
     menu.append(&item);
 }
 
+/// Eseguibile da indicare nel file di autostart quando la tray viene chiusa.
+/// In esecuzione coincide con il binario corrente; i fallback coprono solo i
+/// casi in cui `current_exe` non sia disponibile.
+fn tray_autostart_executable() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .filter(|path| path.is_file())
+        .or_else(util::debutility_tray_executable)
+        .unwrap_or_else(|| PathBuf::from("debutility-tray"))
+}
+
+/// Disattiva l'autostart della tray con la stessa logica usata da DebUtility:
+/// `Hidden=true` in `~/.config/autostart/debutility-tray.desktop` e rimozione
+/// della riga gestita da `~/.icewm/startup`.
+fn disable_tray_autostart_with(tray_exec: &Path) {
+    if let Err(e) = util::set_debutility_tray_autostart(false, tray_exec) {
+        eprintln!("DebUtility tray: impossibile disattivare l'autostart: {e}");
+    }
+}
+
+fn disable_tray_autostart() {
+    disable_tray_autostart_with(&tray_autostart_executable());
+}
+
 fn build_menu(state: &Arc<TrayState>, guard: &Rc<LaunchGuard>) -> gtk::Menu {
     let menu = gtk::Menu::new();
     let summary = state.summary();
@@ -997,6 +1036,10 @@ fn build_menu(state: &Arc<TrayState>, guard: &Rc<LaunchGuard>) -> gtk::Menu {
     menu.append(&gtk::SeparatorMenuItem::new());
 
     append_menu_item(&menu, tr(K_EXIT, lang), true, || {
+        // Come la casella «Mostra l'icona di stato nella tray.» di DebUtility:
+        // all'uscita esplicita l'autostart viene disattivato, così riaprendo
+        // l'app la spunta risulta deselezionata.
+        disable_tray_autostart();
         gtk::main_quit();
         std::process::exit(0);
     });
@@ -1138,6 +1181,14 @@ struct IconCache {
 
 const TRAY_ICON_BYTES: &[u8] = include_bytes!("../assets/debutility.png");
 
+/// Lato del logo mostrato nella finestra «Informazioni su DebUtility».
+const ABOUT_LOGO_SIZE: i32 = 64;
+/// Link in fondo alla finestra About, aperti nel browser predefinito.
+const ABOUT_WEBSITE_URL: &str = "https://www.andrealinux.it";
+const ABOUT_WEBSITE_LABEL: &str = "www.andrealinux.it";
+const ABOUT_GITHUB_URL: &str = "https://github.com/Deblinux/deb-utility";
+const ABOUT_GITHUB_LABEL: &str = "GitHub (deb-utility)";
+
 fn load_normal_pixbuf() -> Option<gdk_pixbuf::Pixbuf> {
     use gdk_pixbuf::prelude::*;
     let loader = gdk_pixbuf::PixbufLoader::new();
@@ -1148,6 +1199,46 @@ fn load_normal_pixbuf() -> Option<gdk_pixbuf::Pixbuf> {
         return None;
     }
     loader.pixbuf()
+}
+
+/// Logo della finestra About: stessi byte incorporati della tray, ridimensionati
+/// in modo pulito a 64x64 px.
+fn load_about_logo() -> Option<gdk_pixbuf::Pixbuf> {
+    load_normal_pixbuf()?.scale_simple(
+        ABOUT_LOGO_SIZE,
+        ABOUT_LOGO_SIZE,
+        gdk_pixbuf::InterpType::Hyper,
+    )
+}
+
+/// Apre l'URI nel browser predefinito; se GTK non ci riesce ripiega su
+/// `xdg-open`. `parent` serve a GTK per associare la finestra al browser.
+fn open_uri_with_fallback(uri: &str, parent: Option<&gtk::Window>) {
+    if gtk::show_uri_on_window(parent, uri, gtk::current_event_time()).is_ok() {
+        return;
+    }
+    if let Err(e) = Command::new("xdg-open")
+        .arg(uri)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        eprintln!("DebUtility tray: impossibile aprire {uri}: {e}");
+    }
+}
+
+/// LinkButton che delega l'apertura a `open_uri_with_fallback`, evitando che
+/// GTK apra due volte lo stesso URI con il suo handler predefinito.
+fn about_link_button(uri: &str, label: &str, window: &gtk::Window) -> gtk::LinkButton {
+    let button = gtk::LinkButton::with_label(uri, label);
+    let uri = uri.to_string();
+    let win = window.clone();
+    button.connect_activate_link(move |_| {
+        open_uri_with_fallback(&uri, Some(&win));
+        gtk::glib::Propagation::Stop
+    });
+    button
 }
 
 fn make_red_pixbuf(normal: &gdk_pixbuf::Pixbuf) -> Option<gdk_pixbuf::Pixbuf> {
@@ -1290,11 +1381,30 @@ fn create_about_window(
     window.set_resizable(false);
     window.set_default_size(360, -1);
 
+    // Stesso pixbuf incorporato della tray (con fallback all'icona di sistema),
+    // usato sia come logo nella finestra sia come icona della finestra stessa.
+    let logo_pixbuf = load_about_logo();
+    if let Some(pixbuf) = logo_pixbuf.as_ref() {
+        window.set_icon(Some(pixbuf));
+    }
+    let logo = match logo_pixbuf.as_ref() {
+        Some(pixbuf) => gtk::Image::from_pixbuf(Some(pixbuf)),
+        None => gtk::Image::from_icon_name(
+            Some("system-software-update"),
+            gtk::IconSize::LargeToolbar,
+        ),
+    };
+    logo.set_halign(gtk::Align::Center);
+
     let vbox = gtk::Box::new(gtk::Orientation::Vertical, 6);
     vbox.set_margin_top(12);
     vbox.set_margin_bottom(12);
     vbox.set_margin_start(12);
     vbox.set_margin_end(12);
+
+    let heading = gtk::Label::new(Some("<b><big>DebUtility</big></b>"));
+    heading.set_use_markup(true);
+    heading.set_halign(gtk::Align::Center);
 
     let title = gtk::Label::new(Some(tr(K_ABOUT_TITLE, lang)));
     title.set_halign(gtk::Align::Start);
@@ -1312,6 +1422,8 @@ fn create_about_window(
         l.set_line_wrap(true);
     }
 
+    vbox.pack_start(&logo, false, false, 0);
+    vbox.pack_start(&heading, false, false, 0);
     vbox.pack_start(&title, false, false, 0);
     vbox.pack_start(&desc, false, false, 0);
     vbox.pack_start(&gtk::Separator::new(gtk::Orientation::Horizontal), false, false, 4);
@@ -1320,6 +1432,22 @@ fn create_about_window(
     vbox.pack_start(&system_label, false, false, 0);
     vbox.pack_start(&last_check_label, false, false, 0);
     vbox.pack_start(&debutility_label, false, false, 0);
+
+    let links = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    links.set_halign(gtk::Align::Center);
+    links.pack_start(
+        &about_link_button(ABOUT_WEBSITE_URL, ABOUT_WEBSITE_LABEL, &window),
+        false,
+        false,
+        0,
+    );
+    links.pack_start(
+        &about_link_button(ABOUT_GITHUB_URL, ABOUT_GITHUB_LABEL, &window),
+        false,
+        false,
+        0,
+    );
+    vbox.pack_start(&links, false, false, 4);
 
     let close_btn = gtk::Button::with_label(tr("Chiudi", lang));
     let win_for_btn = window.clone();
@@ -1801,6 +1929,63 @@ mod tests {
 
         let last_none = about_last_check_line(&Status::default(), 0);
         assert!(last_none.contains("Ultimo controllo:"));
+    }
+
+    #[test]
+    fn logo_e_link_della_finestra_about() {
+        assert_eq!(ABOUT_WEBSITE_URL, "https://www.andrealinux.it");
+        assert_eq!(ABOUT_GITHUB_URL, "https://github.com/Deblinux/deb-utility");
+        assert_eq!(ABOUT_WEBSITE_LABEL, "www.andrealinux.it");
+        assert_eq!(ABOUT_GITHUB_LABEL, "GitHub (deb-utility)");
+
+        // Il logo usa gli stessi byte incorporati della tray ed esce 64x64.
+        let logo = load_about_logo().expect("logo debutility.png non caricato");
+        assert_eq!(logo.width(), ABOUT_LOGO_SIZE);
+        assert_eq!(logo.height(), ABOUT_LOGO_SIZE);
+        assert!(logo.n_channels() == 3 || logo.n_channels() == 4);
+    }
+
+    #[test]
+    fn uscita_dalla_tray_disattiva_autostart_desktop_e_icewm() {
+        let tmp = crate::test_support::TempDir::new("tray-quit-autostart");
+        let mut guard = crate::test_support::EnvGuard::new(&[
+            "HOME",
+            "PKEXEC_UID",
+            "SUDO_USER",
+            "XDG_CURRENT_DESKTOP",
+            "DESKTOP_SESSION",
+            "XDG_SESSION_DESKTOP",
+        ]);
+        guard.set("HOME", tmp.path.to_str().unwrap());
+        guard.remove("PKEXEC_UID");
+        guard.remove("SUDO_USER");
+        guard.remove("XDG_CURRENT_DESKTOP");
+        guard.remove("DESKTOP_SESSION");
+        guard.remove("XDG_SESSION_DESKTOP");
+
+        let exe = tmp.path.join("debutility-tray");
+        std::fs::write(&exe, "").unwrap();
+        // IceWM è considerato disponibile solo dopo la creazione di ~/.icewm.
+        std::fs::create_dir_all(tmp.path.join(".icewm")).unwrap();
+        util::set_debutility_tray_autostart(true, &exe).unwrap();
+        assert!(util::debutility_tray_enabled());
+
+        disable_tray_autostart_with(&exe);
+
+        let desktop = std::fs::read_to_string(util::debutility_tray_desktop_path()).unwrap();
+        assert!(
+            desktop
+                .lines()
+                .any(|line| line.trim().eq_ignore_ascii_case("Hidden=true")),
+            "il file desktop deve risultare disattivato: {desktop:?}"
+        );
+        let startup = std::fs::read_to_string(util::debutility_tray_icewm_startup_path()).unwrap();
+        assert!(!startup.contains("# DebUtility"));
+        assert!(!startup.contains("debutility-tray"));
+        assert!(
+            !util::debutility_tray_enabled(),
+            "dopo l'uscita la spunta di DebUtility deve essere deselezionata"
+        );
     }
 
     #[test]
