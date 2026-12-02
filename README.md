@@ -6,8 +6,6 @@ Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra latera
 
 **Manuale PDF completo (edizione 0.5.0):** [Guida completa a DebUtility v0.5.0](https://github.com/Deblinux/deb-utility/blob/main/docs/DebUtility_0.5.0_Guida_completa.pdf)
 
-**Novità in 5 lingue:** [Rimozione repository, punti di ripristino e blocco del menu laterale](docs/NUOVE_FUNZIONALITA_multilingua.md)
-
 ## Schede
 
 **Dashboard**: stato del sistema, "Ottimizza ora", accessi rapidi, CPU / RAM / swap / disco con storico a 60 secondi
