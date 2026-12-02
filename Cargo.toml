@@ -1,12 +1,17 @@
 [package]
 name = "debutility"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "Pulizia, diagnosi e info di sistema per Debian (clone di Stacer in Rust)"
 
 [[bin]]
 name = "debutility"
 path = "src/main.rs"
+
+# Tray icon in background: usa solo GTK3/StatusIcon, nessuna GUI egui.
+[[bin]]
+name = "debutility-tray"
+path = "src/tray.rs"
 
 [dependencies]
 eframe = "0.29"
@@ -16,6 +21,10 @@ image = { version = "0.25", features = ["png"] }
 serde = { version = "1.0", features = ["derive"] }
 toml = "0.8"
 rfd = "0.14" # Già utilissimo se usi finestre di dialogo native per i file
+# Icona di sistema GTK3 tradizionale (X11/MATE), senza StatusNotifierWatcher.
+gtk = "0.18"
+glib = "0.18"
+gdk-pixbuf = "0.18"
 
 [profile.release]
 opt-level = 3

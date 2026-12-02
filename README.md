@@ -1,8 +1,8 @@
-# DebUtility 0.4.0
+# DebUtility 0.5.0
 
 Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra laterale scura, dashboard con indicatori circolari, tessere colorate e le schede del Deblinux Toolkit. Multilingua: Italiano, English, Español, Français, Deutsch, Português, Nederlands, Polski, Русский, Українська, Română e Čeština (elenco estendibile in `lang/langs.tsv`).
 
-**Versione corrente:** 0.4.0. **Novità della versione 0.3.0:** [DebUtility 0.3.0 — note di rilascio](docs/DebUtility_0.3.0_Note_rilascio.md)
+**Versione corrente:** 0.5.0. **Novità della versione 0.5.0:** [DebUtility 0.5.0 — note di rilascio](docs/DebUtility_0.5.0_Note_rilascio.md). Note precedenti: [DebUtility 0.3.0 — note di rilascio](docs/DebUtility_0.3.0_Note_rilascio.md)
 
 **Manuale PDF per principianti (edizione 0.2.0):** [Guida completa a DebUtility v0.2.0](docs/DebUtility_0.2.0_Guida_completa.pdf)
 
@@ -51,6 +51,8 @@ Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra latera
 ## Rimozione repository, punti di ripristino e menu laterale
 
 - **Rimozione/disabilitazione repository**: in «Repository e driver» → «App repository» o «Repository Manager» selezioni le righe `deb`/`deb-src` di `/etc/apt/sources.list` e dei file `.list`, oppure interi file `.list`/`.sources` di `/etc/apt/sources.list.d/`. «Rimuovi selezionati» elimina le righe o i file, «Disabilita selezionati» commenta le righe o rinomina i file con `.disabled`. Prima della modifica viene chiesta conferma, viene creato un backup in `/etc/apt/debutility-backups/` tramite `pkexec` e al termine vengono aggiornati gli elenchi APT, l'output e l'elenco selezionabile. Symlink e percorsi fuori dalle cartelle ammesse vengono ignorati; errori di permesso o di `apt-get update` sono mostrati senza bloccare la UI.
+- **Audit sorgenti live APT**: sempre in «Repository e driver» puoi scansionare `/etc/apt/sources.list` e `/etc/apt/sources.list.d/` alla ricerca di righe con `file:/run/live/`, sorgenti `file:` locali e voci `cdrom:` residue. Le righe vengono elencate con percorso e numero; dopo averle spuntate, «Disabilita» o «Rimuovi» chiede conferma, crea un backup, verifica che le righe non siano cambiate, applica la modifica con privilegi e aggiorna APT. Symlink e percorsi fuori dalle cartelle ammesse vengono rifiutati.
+- **Riepilogo diagnostico rapido**: in «Report diagnostica» il pulsante «Genera e salva il riepilogo» raccoglie kernel, spazio disco su `/` e stato APT (integrità, dipendenze, hold), mostra il testo nel pannello e lo salva in un file di log atomico con permessi `0600`.
 - **Punti di ripristino**: in «Backup → Punti di ripristino» premi «Aggiorna elenco» per leggere `timeshift --list --scripted` e le cartelle snapshot in `/timeshift/snapshots` (anche su backup esterni montati). La tabella mostra nome, data, tipo e dimensione; puoi selezionare una riga o spuntarne più, poi usare «Rimuovi selezionati» o «Rimuovi tutto». Ogni rimozione chiede conferma e viene eseguita con `pkexec`: gli snapshot Timeshift con `timeshift --delete --snapshot <id> --yes`, le cartelle solo se figlie dirette delle root ammesse, con nomi validati e symlink ignorati. La scansione e la rimozione mostrano la percentuale nella barra di avanzamento, tengono bloccato il menu laterale e aggiornano l'elenco al termine. Se Timeshift non è installato vengono comunque elencate le cartelle presenti.
 - **Blocco del menu laterale**: solo mentre un'operazione è realmente in esecuzione (aggiornamenti, scansioni, installazioni, rimozione repository, scansione/rimozione dei punti di ripristino, job in background) le voci del menu a sinistra non sono cliccabili e compare un avviso. Le operazioni richieste in quel momento vengono comunque accodate dal pannello in basso; il menu si riabilita appena il job corrente termina e parte il successivo.
 
