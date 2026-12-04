@@ -1,10 +1,12 @@
-# DebUtility 0.5.0
+# DebUtility 1.0.0
 
 Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra laterale scura, dashboard con indicatori circolari, tessere colorate e le schede del Deblinux Toolkit. Multilingua: Italiano, English, Español, Français, Deutsch, Português, Nederlands, Polski, Русский, Українська, Română e Čeština (elenco estendibile in `lang/langs.tsv`).
 
-**Versione corrente:** 0.5.0. **Novità della versione 0.5.0:** [DebUtility 0.5.0 — note di rilascio](https://github.com/Deblinux/deb-utility/releases/tag/v0.5.0)
+**Versione corrente:** 1.0.0. **Ultime note di rilascio disponibili:** [DebUtility 1.0.0 — note di rilascio](docs/DebUtility_1.0.0_Note_rilascio.md). Note precedenti: [DebUtility 0.3.0 — note di rilascio](docs/DebUtility_0.3.0_Note_rilascio.md)
 
-**Manuale PDF completo (edizione 0.5.0):** [Guida completa a DebUtility v0.5.0](https://github.com/Deblinux/deb-utility/blob/main/docs/DebUtility_0.5.0_Guida_completa.pdf)
+**Manuale PDF per principianti (edizione 1.0.0):** [Guida completa a DebUtility v1.0.0](docs/DebUtility_1.0.0_Guida_completa.pdf)
+
+**Novità in 5 lingue:** [Rimozione repository, punti di ripristino e blocco del menu laterale](docs/NUOVE_FUNZIONALITA_multilingua.md)
 
 ## Schede
 
@@ -13,7 +15,7 @@ Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra latera
 **Pulizia** (con sottoschede)
 - Pulizia: file temporanei, cache APT, pacchetti orfani, browser (cache, cronologia, cookie), cache RAM, log, cache utente, cestino
 - Pulizia avanzata: cartelle vuote e file da 0 byte nella home, con elenco, selezione e conferma prima di eliminare
-- Risparmio energetico (solo notebook): Bilanciato, Performance, Powersave, Origine, con spiegazioni per principianti. Su un PC fisso la scheda lo segnala e non fa nulla
+- Risparmio energetico (solo notebook): Bilanciato, Performance, Powersave, Origine, con spiegazioni per principianti. Funziona anche sui notebook usati senza batteria inserita, collegati solo all'alimentatore. Su un PC fisso la scheda lo segnala e non fa nulla
 - Servizi di sistema: verifica stato, avvia, arresta, con filtro rapido, ordinamento per colonna e selezione multipla
 - Ottimizzazione performance: analisi avvio, swappiness, TRIM, processi pesanti, ottimizza tutto
 - Log sistema: ultimi eventi di journalctl
