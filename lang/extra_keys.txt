@@ -82,6 +82,7 @@ Flatpak: non installato
 Flatpak: controllo non riuscito
 Flatpak: aggiornato
 Flatpak: {} aggiornamenti
+Totale: {} aggiornamenti disponibili
 Sistema: controllo non riuscito
 Sistema: nessun problema
 Sistema: {} problemi
