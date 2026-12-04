@@ -301,7 +301,7 @@ pub fn remediation_script(
         ));
     }
 
-    let mut script = String::from("set -eu\nset -o pipefail 2>/dev/null || true\n");
+    let mut script = String::from("set -eu\n");
     script.push_str("STAMP=$(date +%Y%m%d-%H%M%S)\n");
     script.push_str(&format!("BACKUP={BACKUP_DIR}/$STAMP\n"));
     script.push_str("mkdir -p \"$BACKUP\" && chmod 700 \"$BACKUP\"\n");
@@ -807,9 +807,17 @@ mod tests {
 
         let disable = remediation_script(&selected, true, &r).expect("script di disattivazione");
         assert!(disable.starts_with("set -eu\n"), "script con errexit");
+        assert!(
+            !disable.contains(&["set -o ", "pipefail"].concat()),
+            "pipefail non è POSIX e dash interrompe lo script prima del backup"
+        );
         assert!(disable.contains("/etc/apt/debutility-backups/$STAMP"));
         assert!(disable.contains("[ ! -L \"$F"));
         assert!(disable.contains("cp -p -- \"$F0\" \"$BACKUP/$B0\""));
+        assert!(
+            disable.find("cp -p -- \"$F0\"").unwrap() < disable.find("NR==").unwrap(),
+            "il backup deve essere creato prima della modifica"
+        );
         assert!(disable.contains("trap 'if [ \"$ROLLBACK\" = 1 ]"));
         assert!(disable.contains("rollback() {"));
         assert!(disable.contains("grep -iFq -- '/run/live/'"));

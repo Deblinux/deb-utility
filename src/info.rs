@@ -39,6 +39,19 @@ fn rd(p: &str) -> Option<String> {
     fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+/// Limiti fisicamente plausibili per la temperatura di un sensore, in °C.
+///
+/// Alcuni driver (per esempio `asus` via ACPI) espongono valori assurdi come
+/// 6280350 milligradi: senza questo filtro verrebbero mostrati come barre
+/// rosse nella scheda «Monitor temperature».
+const TEMP_MIN_C: f32 = -30.0;
+const TEMP_MAX_C: f32 = 150.0;
+
+/// Restituisce `true` solo per letture finite e comprese nell'intervallo reale.
+fn temp_plausibile(t: f32) -> bool {
+    t.is_finite() && (TEMP_MIN_C..=TEMP_MAX_C).contains(&t)
+}
+
 fn read_cpu(sys: &System) -> CpuInfo {
     let raw = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let block = raw.split("\n\n").next().unwrap_or("");
@@ -197,7 +210,32 @@ impl SysInfo {
         self.temps = comps
             .iter()
             .map(|c| (c.label().to_string(), c.temperature()))
-            .filter(|(_, t)| t.is_finite() && *t > 0.0)
+            .filter(|(_, t)| temp_plausibile(*t))
             .collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scarta_temperature_non_plausibili() {
+        // Valori reali (compresi i limiti dell'intervallo) restano visibili.
+        assert!(temp_plausibile(-30.0));
+        assert!(temp_plausibile(0.0));
+        assert!(temp_plausibile(45.5));
+        assert!(temp_plausibile(150.0));
+
+        // Lettura assurda del driver ACPI `asus`: 6280350 milligradi = 6280.35 °C.
+        assert!(!temp_plausibile(6280.35));
+        // Qualsiasi valore oltre il limite superiore viene scartato.
+        assert!(!temp_plausibile(150.1));
+        assert!(!temp_plausibile(f32::MAX));
+        // Valori sotto il limite inferiore o non numerici vengono scartati.
+        assert!(!temp_plausibile(-30.1));
+        assert!(!temp_plausibile(f32::NAN));
+        assert!(!temp_plausibile(f32::INFINITY));
+        assert!(!temp_plausibile(f32::NEG_INFINITY));
     }
 }

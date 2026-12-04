@@ -27,8 +27,12 @@ pub fn is_root() -> bool {
 fn system_command(script: &str, privileged: bool) -> Command {
     let full = format!("export DEBIAN_FRONTEND=noninteractive LC_ALL=C; {script}");
     if privileged && !is_root() {
-        let mut cmd = Command::new("pkexec");
-        cmd.args(["sh", "-c", &full]);
+        // `pkexec` scrive i propri messaggi (es. `Request dismissed`) su stderr.
+        // Avvolgendo l'elevazione in `sh` e redirigendo `2>&1`, anche
+        // `run_stream` può riconoscere l'annullamento: con `stderr(Stdio::null())`
+        // il messaggio andrebbe perso e la barra resterebbe bloccata.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exec pkexec sh -c \"$1\" 2>&1", "sh", &full]);
         cmd
     } else {
         let mut cmd = Command::new("sh");
@@ -248,6 +252,29 @@ pub fn run_stream(script: &str, privileged: bool, mut emit: impl FnMut(&str, boo
     child.wait().map(|s| s.success()).unwrap_or(false)
 }
 
+/// Riconosce un rifiuto o l'annullamento della finestra Polkit/pkexec.
+///
+/// I messaggi arrivano in inglese da pkexec (es. `Request dismissed`) e non
+/// dipendono dalla lingua dell'interfaccia: il confronto è quindi sul testo
+/// grezzo prodotto dal comando. Va usato solo per operazioni privilegiate,
+/// altrimenti un normale `Permission denied` del filesystem sarebbe ambiguo.
+pub fn is_privilege_cancelled(output: &str) -> bool {
+    let low = output.to_lowercase();
+    [
+        "request dismissed",
+        "dismissed",
+        "not authorized",
+        "permission denied",
+        "authentication failed",
+        "authentication failure",
+        "authentication error",
+        "cancelled by user",
+        "canceled by user",
+    ]
+    .iter()
+    .any(|needle| low.contains(needle))
+}
+
 /// Se DebUtility gira elevato, restituisce la cartella di stato all'utente
 /// che ha richiesto l'elevazione: altrimenti la CLI `--user` non potrebbe
 /// più leggere/scrivere lo stato.
@@ -334,6 +361,154 @@ pub fn legacy_state_dirs() -> Vec<PathBuf> {
     }
     dirs.push(PathBuf::from("/tmp").join(format!("debclean-state-{}", uid())));
     dirs
+}
+
+/// Argomenti di `flatpak` per elencare gli aggiornamenti disponibili.
+///
+/// `--columns=application,version` è essenziale: senza di esso la prima
+/// colonna è il nome localizzato dell'app (es. `Firefox`), non l'ID, e i
+/// parser che leggono l'ID rischiano di contare zero aggiornamenti.
+pub const FLATPAK_UPDATES_ARGS: [&str; 3] =
+    ["remote-ls", "--updates", "--columns=application,version"];
+
+/// Comando shell equivalente, condiviso con la scheda «Aggiornamenti».
+pub const FLATPAK_UPDATES_SHELL: &str =
+    "command -v flatpak >/dev/null 2>&1 && flatpak remote-ls --updates --columns=application,version 2>/dev/null";
+
+/// Nome del file condiviso in cui la scheda «Aggiornamenti» pubblica i
+/// conteggi APT/Flatpak letti dalla tray.
+const UPDATE_COUNTS_FILE: &str = "update-counts";
+
+/// Somma gli aggiornamenti APT e Flatpak in un unico totale.
+///
+/// Esempio: 3 pacchetti APT + 7 app Flatpak = 10 aggiornamenti disponibili.
+pub fn combined_update_total(apt: usize, flatpak: usize) -> usize {
+    apt.saturating_add(flatpak)
+}
+
+/// Conteggi pubblicati dalla scheda «Aggiornamenti» per la tray.
+///
+/// `None` significa «sorgente non ancora controllata»: la tray conserva il
+/// valore che ha già rilevato con il proprio controllo periodico.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UpdateCounts {
+    pub apt: Option<usize>,
+    pub flatpak: Option<usize>,
+    /// Secondi epoch dell'ultima scrittura: la tray scarta i valori più vecchi
+    /// del proprio controllo periodico.
+    pub updated_at: u64,
+}
+
+/// Secondi trascorsi dall'epoch UNIX (0 se l'orologio di sistema è invalido).
+pub fn epoch_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+impl UpdateCounts {
+    pub fn new(apt: Option<usize>, flatpak: Option<usize>) -> Self {
+        Self {
+            apt,
+            flatpak,
+            updated_at: 0,
+        }
+    }
+
+    /// Conteggi appena letti dalla scheda «Aggiornamenti».
+    pub fn now(apt: Option<usize>, flatpak: Option<usize>) -> Self {
+        Self {
+            apt,
+            flatpak,
+            updated_at: epoch_secs(),
+        }
+    }
+
+    /// Totale combinato delle sorgenti note.
+    pub fn total(&self) -> usize {
+        combined_update_total(self.apt.unwrap_or(0), self.flatpak.unwrap_or(0))
+    }
+
+    /// Formato stabile `apt=<n|->` / `flatpak=<n|->` / `updated=<epoch>`:
+    /// niente dipendenze extra, così anche la tray leggera può decodificarlo.
+    pub fn encode(&self) -> String {
+        fn field(name: &str, value: Option<usize>) -> String {
+            match value {
+                Some(n) => format!("{name}={n}"),
+                None => format!("{name}=-"),
+            }
+        }
+        format!(
+            "{}\n{}\nupdated={}\n",
+            field("apt", self.apt),
+            field("flatpak", self.flatpak),
+            self.updated_at
+        )
+    }
+
+    /// Legge il formato prodotto da [`UpdateCounts::encode`]. Restituisce
+    /// `None` se il file non contiene alcun campo riconosciuto.
+    pub fn decode(text: &str) -> Option<Self> {
+        fn parse_field(value: &str) -> Option<Option<usize>> {
+            let value = value.trim();
+            if value == "-" {
+                return Some(None);
+            }
+            value.parse::<usize>().ok().map(Some)
+        }
+
+        let mut counts = Self::default();
+        let mut seen = false;
+        for line in text.lines() {
+            let Some((name, value)) = line.split_once('=') else {
+                continue;
+            };
+            // `updated` è un timestamp, non un conteggio: va letto a parte.
+            if name.trim() == "updated" {
+                if let Ok(secs) = value.trim().parse::<u64>() {
+                    counts.updated_at = secs;
+                }
+                continue;
+            }
+            let Some(parsed) = parse_field(value) else {
+                continue;
+            };
+            match name.trim() {
+                "apt" => {
+                    counts.apt = parsed;
+                    seen = true;
+                }
+                "flatpak" => {
+                    counts.flatpak = parsed;
+                    seen = true;
+                }
+                _ => {}
+            }
+        }
+        seen.then_some(counts)
+    }
+}
+
+/// Percorso del file condiviso dei conteggi aggiornamenti.
+pub fn update_counts_path() -> Result<PathBuf, String> {
+    Ok(state_dir()?.join(UPDATE_COUNTS_FILE))
+}
+
+/// Pubblica i conteggi per la tray in modo atomico.
+pub fn publish_update_counts(counts: UpdateCounts) -> Result<(), String> {
+    let path = update_counts_path()?;
+    write_atomic(&path, &counts.encode())?;
+    // Se la GUI gira con pkexec il file nasce di root: la tray, che gira come
+    // utente, deve poterlo leggere.
+    chown_to_invoking_user(&path);
+    Ok(())
+}
+
+/// Legge i conteggi pubblicati dalla GUI, se presenti e validi.
+pub fn read_update_counts() -> Option<UpdateCounts> {
+    let text = std::fs::read_to_string(update_counts_path().ok()?).ok()?;
+    UpdateCounts::decode(&text)
 }
 
 /// Percorso della copia `.bak` di un file: il suffisso viene aggiunto al nome
@@ -903,6 +1078,54 @@ mod tests {
     }
 
     #[test]
+    fn conteggio_combinato_apt_e_flatpak() {
+        assert_eq!(combined_update_total(3, 7), 10);
+        assert_eq!(combined_update_total(0, 0), 0);
+        assert_eq!(combined_update_total(4, 0), 4);
+        assert_eq!(combined_update_total(0, 5), 5);
+        assert_eq!(combined_update_total(usize::MAX, 1), usize::MAX);
+    }
+
+    #[test]
+    fn comando_flatpak_condiviso_usa_colonne_stabili() {
+        // GUI e tray devono chiedere le stesse colonne: senza
+        // `--columns=application,version` la prima colonna è il nome
+        // localizzato e i conteggi possono divergere.
+        assert!(FLATPAK_UPDATES_ARGS.contains(&"--columns=application,version"));
+        assert!(FLATPAK_UPDATES_SHELL.contains("flatpak remote-ls --updates"));
+        assert!(FLATPAK_UPDATES_SHELL.contains("--columns=application,version"));
+    }
+
+    #[test]
+    fn conteggi_aggiornamenti_serializzati_e_riletti() {
+        let entrambi = UpdateCounts::new(Some(3), Some(7));
+        assert_eq!(entrambi.total(), 10);
+        assert_eq!(UpdateCounts::decode(&entrambi.encode()), Some(entrambi));
+
+        let solo_apt = UpdateCounts::new(Some(2), None);
+        assert_eq!(solo_apt.total(), 2);
+        assert_eq!(UpdateCounts::decode(&solo_apt.encode()), Some(solo_apt));
+
+        let vuoto = UpdateCounts::default();
+        assert_eq!(vuoto.total(), 0);
+        assert_eq!(UpdateCounts::decode(""), None);
+        assert_eq!(UpdateCounts::decode("riga non valida"), None);
+        // Un campo corrotto non deve impedire la lettura dell'altro.
+        assert_eq!(
+            UpdateCounts::decode("apt=non-numerico\nflatpak=4\n"),
+            Some(UpdateCounts::new(None, Some(4)))
+        );
+        // Il timestamp viene conservato e riletto.
+        let con_tempo = UpdateCounts::decode("apt=1\nflatpak=2\nupdated=1700000000\n")
+            .expect("campi validi");
+        assert_eq!(con_tempo.updated_at, 1_700_000_000);
+        assert_eq!(con_tempo.total(), 3);
+        // `now` produce un timestamp utilizzabile per l'ordinamento.
+        let adesso = UpdateCounts::now(Some(1), Some(1));
+        assert!(adesso.updated_at > 0);
+    }
+
+    #[test]
     fn run_stream_separa_righe_parziali_e_definitive() {
         let mut events = Vec::new();
         let ok = run_stream(
@@ -931,6 +1154,28 @@ mod tests {
     #[test]
     fn run_stream_riporta_il_fallimento_dello_script() {
         assert!(!run_stream("exit 3", false, |_, _| {}));
+    }
+
+    #[test]
+    fn riconosce_annullamento_e_rifiuto_di_pkexec() {
+        // Messaggi reali prodotti da pkexec/Polkit quando l'utente chiude la
+        // finestra o non concede l'autorizzazione.
+        assert!(is_privilege_cancelled(
+            "Error executing command as another user: Request dismissed"
+        ));
+        assert!(is_privilege_cancelled(
+            "Error executing command as another user: Not authorized"
+        ));
+        assert!(is_privilege_cancelled("polkit: authentication failed"));
+        assert!(is_privilege_cancelled("Permission denied"));
+        assert!(is_privilege_cancelled("Operation cancelled by user"));
+    }
+
+    #[test]
+    fn non_scambia_un_errore_qualsiasi_per_annullamento() {
+        assert!(!is_privilege_cancelled(""));
+        assert!(!is_privilege_cancelled("E: Unable to locate package foo"));
+        assert!(!is_privilege_cancelled("dpkg: error processing archive"));
     }
 
     #[test]

@@ -70,17 +70,74 @@ fn read_trim(p: &str) -> String {
     fs::read_to_string(p).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
+/// Un ingresso di `/sys/class/power_supply` è una batteria se il kernel lo
+/// classifica come `Battery`. Il nome `BAT*` resta solo un fallback per i
+/// sistemi in cui il file `type` non è leggibile.
+fn power_supply_is_battery(path: &Path) -> bool {
+    let supply_type = fs::read_to_string(path.join("type")).unwrap_or_default();
+    let supply_type = supply_type.trim();
+    if !supply_type.is_empty() {
+        return supply_type.eq_ignore_ascii_case("Battery");
+    }
+    path.file_name()
+        .map(|n| n.to_string_lossy().to_ascii_uppercase().starts_with("BAT"))
+        .unwrap_or(false)
+}
+
 fn battery() -> Option<(String, String)> {
     for e in fs::read_dir("/sys/class/power_supply").ok()?.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        if name.starts_with("BAT") {
-            let base = format!("/sys/class/power_supply/{name}");
-            let cap = read_trim(&format!("{base}/capacity"));
-            let status = read_trim(&format!("{base}/status"));
-            return Some((cap, status));
+        if !power_supply_is_battery(&e.path()) {
+            continue;
         }
+        let base = e.path();
+        let cap = fs::read_to_string(base.join("capacity"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let status = fs::read_to_string(base.join("status"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        return Some((cap, status));
     }
     None
+}
+
+/// Valori SMBIOS di `chassis_type` che indicano un portatile, un notebook,
+/// un convertibile o un sub-notebook.
+const LAPTOP_CHASSIS_TYPES: [u32; 7] = [8, 9, 10, 14, 30, 31, 32];
+
+/// Interpreta il contenuto di `/sys/class/dmi/id/chassis_type`.
+pub(crate) fn chassis_is_laptop(code: &str) -> bool {
+    code.trim()
+        .parse::<u32>()
+        .map(|n| LAPTOP_CHASSIS_TYPES.contains(&n))
+        .unwrap_or(false)
+}
+
+/// Presenza di almeno un dispositivo di tipo `Battery` in
+/// `/sys/class/power_supply`.
+pub(crate) fn has_battery() -> bool {
+    fs::read_dir("/sys/class/power_supply")
+        .map(|rd| rd.flatten().any(|e| power_supply_is_battery(&e.path())))
+        .unwrap_or(false)
+}
+
+/// Decide se il computer è un portatile: basta il tipo di telaio SMBIOS
+/// oppure la presenza della batteria. Così un notebook resta riconosciuto
+/// anche quando viene usato senza batteria, con la sola alimentazione da rete.
+pub(crate) fn detect_laptop(chassis_type: Option<&str>, battery_present: bool) -> bool {
+    chassis_type.map(chassis_is_laptop).unwrap_or(false) || battery_present
+}
+
+/// Rileva un portatile anche quando la batteria è stata rimossa.
+pub(crate) fn is_laptop() -> bool {
+    let chassis = fs::read_to_string("/sys/class/dmi/id/chassis_type").ok();
+    detect_laptop(chassis.as_deref(), has_battery())
+}
+
+/// Mostra il blocco "PC fisso" solo se il computer non è un portatile e non
+/// ha una batteria.
+pub(crate) fn is_desktop_pc(is_laptop: bool, has_battery: bool) -> bool {
+    !is_laptop && !has_battery
 }
 #[derive(Clone, Debug)]
 struct BatteryHealth {
@@ -98,7 +155,7 @@ fn read_u64_trim(p: &str) -> Option<u64> {
 fn battery_health() -> Option<BatteryHealth> {
     for e in fs::read_dir("/sys/class/power_supply").ok()?.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if name.starts_with("BAT") {
+        if power_supply_is_battery(&e.path()) {
             let base = format!("/sys/class/power_supply/{name}");
             let cycles = read_u64_trim(&format!("{base}/cycle_count")).filter(|&c| c > 0);
             let volt_v = read_u64_trim(&format!("{base}/voltage_now"))
@@ -468,6 +525,12 @@ fn rc_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
                         );
                         ch.send(Msg::Log(format!("▶ Purgatura di {} pacchetti rc...", pkgs.len())));
                         let (ok, out) = util::run_shell(&script, true);
+                        if !ok && util::is_privilege_cancelled(&out) {
+                            let msg = crate::admin_cancel_message();
+                            ch.send(Msg::Log(format!("✘ {msg}")));
+                            prog.cancel(msg);
+                            return;
+                        }
                         let mark = if ok { "✔" } else { "✘" };
                         ch.send(Msg::Log(format!("{mark} {}", util::tail(out.trim(), 3).replace('\n', " | "))));
                         prog.status(t("Aggiornamento elenco residui..."));
@@ -547,6 +610,12 @@ fn flatpak_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
                     );
                     ch.send(Msg::Log(format!("▶ Rimozione di {} elementi Flatpak...", pkgs.len())));
                     let (ok, out) = util::run_shell(&script, true);
+                    if !ok && util::is_privilege_cancelled(&out) {
+                        let msg = crate::admin_cancel_message();
+                        ch.send(Msg::Log(format!("✘ {msg}")));
+                        prog.cancel(msg);
+                        return;
+                    }
                     let mark = if ok { "✔" } else { "✘" };
                     ch.send(Msg::Log(format!("{mark} {}", util::tail(out.trim(), 3).replace('\n', " | "))));
                     prog.status(t("Aggiornamento elenco runtime inutilizzati..."));
@@ -659,70 +728,84 @@ fn orphan_configs_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
                 .size(17.0),
         );
         ui.add_space(3.0);
-        let (cap, status) = match battery() {
-            Some(b) => b,
-            None => {
-                ui::card(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(t("Questo computer non ha una batteria (è un PC fisso). Il risparmio energetico per la batteria è disponibile solo sui notebook."))
-                            .size(18.0)
-                            .color(ui::semantic_text(ui::WARN)),
-                    );
-                });
-                return;
-            }
-        };
-        let st_key = match status.as_str() {
-            "Charging" => "In carica",
-            "Discharging" => "Scarica",
-            "Full" => "Carica completa",
-            _ => "Stato sconosciuto",
-        };
-        let frac = cap.parse::<f32>().unwrap_or(0.0) / 100.0;
-        ui::card(ui, |ui| {
-            ui.add(ui::bar(frac.clamp(0.0, 1.0)).text(format!("{} {}% — {}", t("Batteria"), cap, tr(st_key))));
-            let gov = read_trim("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor");
-            if !gov.is_empty() {
-                ui.label(format!("{}: {}", t("Modalità attuale del processore"), gov));
-            }
-        });
-        
-        if let Some(bh) = battery_health() {
-            ui.add_space(3.0);
+        let battery_data = battery();
+        let laptop = is_laptop();
+        let has_battery = battery_data.is_some();
+        if is_desktop_pc(laptop, has_battery) {
             ui::card(ui, |ui| {
                 ui.label(
-                    egui::RichText::new(format!("{} ({})", t("Salute e usura batteria"), bh.name))
-                        .strong()
-                        .size(18.0),
+                    egui::RichText::new(t("Questo computer non ha una batteria (è un PC fisso). Il risparmio energetico per la batteria è disponibile solo sui notebook."))
+                        .size(18.0)
+                        .color(ui::semantic_text(ui::WARN)),
                 );
-                if let Some(h) = bh.health_pct {
-                    let (giudizio, col) = if h >= 85.0 {
-                        (t("Ottima"), ui::GOOD)
-                    } else if h >= 70.0 {
-                        (t("Discreta / normale usura"), ui::WARN)
-                    } else {
-                        (t("Usurata o degradata (es. fermo in magazzino)"), egui::Color32::from_rgb(230, 70, 70))
-                    };
-                    ui.colored_label(
-                        col,
-                        format!("{}: {:.1}% — {}", t("Salute reale"), h, giudizio),
+            });
+            return;
+        }
+        if let Some((cap, status)) = battery_data {
+            let st_key = match status.as_str() {
+                "Charging" => "In carica",
+                "Discharging" => "Scarica",
+                "Full" => "Carica completa",
+                _ => "Stato sconosciuto",
+            };
+            let frac = cap.parse::<f32>().unwrap_or(0.0) / 100.0;
+            ui::card(ui, |ui| {
+                ui.add(ui::bar(frac.clamp(0.0, 1.0)).text(format!("{} {}% — {}", t("Batteria"), cap, tr(st_key))));
+                let gov = read_trim("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor");
+                if !gov.is_empty() {
+                    ui.label(format!("{}: {}", t("Modalità attuale del processore"), gov));
+                }
+            });
+
+            if let Some(bh) = battery_health() {
+                ui.add_space(3.0);
+                ui::card(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{} ({})", t("Salute e usura batteria"), bh.name))
+                            .strong()
+                            .size(18.0),
                     );
-                }
-                if let (Some(d), Some(f)) = (bh.design_wh, bh.full_wh) {
-                    ui.label(format!(
-                        "{}: {:.2} Wh / {:.2} Wh {}",
-                        t("Capacità massima"),
-                        f,
-                        d,
-                        t("originali")
-                    ));
-                }
-                if let Some(c) = bh.cycles {
-                    ui.label(format!("{}: {}", t("Cicli di carica"), c));
+                    if let Some(h) = bh.health_pct {
+                        let (giudizio, col) = if h >= 85.0 {
+                            (t("Ottima"), ui::GOOD)
+                        } else if h >= 70.0 {
+                            (t("Discreta / normale usura"), ui::WARN)
+                        } else {
+                            (t("Usurata o degradata (es. fermo in magazzino)"), egui::Color32::from_rgb(230, 70, 70))
+                        };
+                        ui.colored_label(
+                            col,
+                            format!("{}: {:.1}% — {}", t("Salute reale"), h, giudizio),
+                        );
+                    }
+                    if let (Some(d), Some(f)) = (bh.design_wh, bh.full_wh) {
+                        ui.label(format!(
+                            "{}: {:.2} Wh / {:.2} Wh {}",
+                            t("Capacità massima"),
+                            f,
+                            d,
+                            t("originali")
+                        ));
+                    }
+                    if let Some(c) = bh.cycles {
+                        ui.label(format!("{}: {}", t("Cicli di carica"), c));
+                    }
+                });
+            }
+        } else {
+            ui::card(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(t("Questo notebook non ha la batteria inserita: è in uso solo con l'alimentazione da rete. Le opzioni di risparmio energetico del processore restano comunque disponibili."))
+                        .size(18.0)
+                        .color(ui::semantic_text(ui::WARN)),
+                );
+                let gov = read_trim("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor");
+                if !gov.is_empty() {
+                    ui.label(format!("{}: {}", t("Modalità attuale del processore"), gov));
                 }
             });
         }
-        
+
         ui.add_space(3.0);
 
         let pp = |profile: &str, sysfs: &str| -> String {
@@ -939,5 +1022,50 @@ fn orphan_configs_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         });
         self.show_out(ui, "syslog", 460.0);
         self.solutions_ui(ui, ctx, "syslog", false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chassis_laptop_codes_are_recognized() {
+        for code in ["8", "9", "10", "14", "30", "31", "32", " 10\n"] {
+            assert!(chassis_is_laptop(code), "codice telaio {code:?}");
+        }
+    }
+
+    #[test]
+    fn desktop_and_invalid_chassis_codes_are_not_laptops() {
+        for code in ["1", "2", "3", "4", "5", "6", "7", "11", "13", "35", "36", "", "abc"] {
+            assert!(!chassis_is_laptop(code), "codice telaio {code:?}");
+        }
+    }
+
+    #[test]
+    fn laptop_with_battery_is_detected() {
+        assert!(detect_laptop(Some("10"), true));
+        assert!(!is_desktop_pc(true, true));
+    }
+
+    #[test]
+    fn laptop_without_battery_is_still_a_laptop() {
+        assert!(detect_laptop(Some("10"), false));
+        assert!(detect_laptop(Some(" 31 "), false));
+        assert!(!is_desktop_pc(true, false));
+    }
+
+    #[test]
+    fn desktop_without_battery_shows_desktop_block() {
+        assert!(!detect_laptop(Some("3"), false));
+        assert!(!detect_laptop(None, false));
+        assert!(is_desktop_pc(false, false));
+    }
+
+    #[test]
+    fn battery_presence_alone_identifies_a_laptop() {
+        assert!(detect_laptop(None, true));
+        assert!(detect_laptop(Some("3"), true));
     }
 }

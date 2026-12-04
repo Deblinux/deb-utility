@@ -1,5 +1,5 @@
 use crate::i18n::t;
-use crate::util::{home, run_shell, tail};
+use crate::util::{home, is_privilege_cancelled, run_shell, tail};
 use std::path::{Path, PathBuf};
 use std::fs;
 
@@ -241,11 +241,27 @@ pub fn clean_all(kinds: &[Kind]) -> Vec<String> {
     clean_all_with_progress(kinds, |_, _, _| {})
 }
 
+/// Esito della pulizia: righe di log e se l'utente ha annullato la richiesta
+/// di privilegi. In caso di annullamento la pulizia si ferma subito, senza
+/// eseguire le categorie non privilegiate rimanenti.
+pub struct CleanReport {
+    pub lines: Vec<String>,
+    pub cancelled: bool,
+}
+
 /// Come `clean_all`, ma aggiorna un osservatore dopo ogni operazione completata.
 pub fn clean_all_with_progress<F: FnMut(usize, usize, &str)>(
     kinds: &[Kind],
-    mut on_progress: F,
+    on_progress: F,
 ) -> Vec<String> {
+    clean_all_with_progress_outcome(kinds, on_progress).lines
+}
+
+/// Variante che espone anche l'annullamento della finestra pkexec/Polkit.
+pub fn clean_all_with_progress_outcome<F: FnMut(usize, usize, &str)>(
+    kinds: &[Kind],
+    mut on_progress: F,
+) -> CleanReport {
     let mut log = Vec::new();
     let privs: Vec<&str> = kinds.iter().filter_map(|k| priv_cmd(*k)).collect();
     let has_privs = !privs.is_empty();
@@ -258,6 +274,10 @@ pub fn clean_all_with_progress<F: FnMut(usize, usize, &str)>(
         // `&&`: un comando fallito non deve essere mascherato dall'ultimo della
         // catena (con `;` il risultato era sempre quello dell'ultimo comando).
         let (ok, out) = run_shell(&privs.join(" && "), true);
+        if !ok && is_privilege_cancelled(&out) {
+            log.push(format!("✘ {}", t("Operazione annullata: autorizzazione di amministratore non concessa.")));
+            return CleanReport { lines: log, cancelled: true };
+        }
         let mark = if ok { "✔" } else { "✘" };
         log.push(format!("{mark} Pulizia di sistema: {}", tail(out.trim(), 3).replace('\n', " | ")));
         done += 1;
@@ -318,7 +338,7 @@ pub fn clean_all_with_progress<F: FnMut(usize, usize, &str)>(
         done += 1;
         on_progress(done, total, label);
     }
-    log
+    CleanReport { lines: log, cancelled: false }
 }
 
 pub fn fmt_bytes(b: u64) -> String {
@@ -501,28 +521,35 @@ pub fn remove_config_backups(files: &[PathBuf]) -> bool {
     files.iter().all(|file| fs::remove_file(file).is_ok())
 }
 
-pub fn remove_disabled_snaps(snaps: &[String]) -> bool {
+/// Rimuove le revisioni Snap indicate. Restituisce `(tutte_riuscite, annullata)`:
+/// il secondo valore è `true` se l'utente ha chiuso la finestra pkexec, così il
+/// chiamante può mostrare il messaggio localizzato e fermarsi.
+pub fn remove_disabled_snaps(snaps: &[String]) -> (bool, bool) {
     let mut all_ok = true;
     for item in snaps {
-        let ok = if let Some(idx) = item.find(" (rev ") {
-            let name = &item[..idx];
-            let rev_part = &item[idx + 6..];
-            if let Some(end_idx) = rev_part.find(')') {
-                let rev = &rev_part[..end_idx];
-                std::process::Command::new("pkexec")
-                    .args(["snap", "remove", name, "--revision", rev])
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false)
-            } else {
-                false
-            }
-        } else {
-            false
+        let Some(idx) = item.find(" (rev ") else {
+            all_ok = false;
+            continue;
         };
+        let name = &item[..idx];
+        let rev_part = &item[idx + 6..];
+        let Some(end_idx) = rev_part.find(')') else {
+            all_ok = false;
+            continue;
+        };
+        let rev = &rev_part[..end_idx];
+        let script = format!(
+            "snap remove {} --revision {}",
+            crate::util::shq(name),
+            crate::util::shq(rev)
+        );
+        let (ok, out) = run_shell(&script, true);
+        if !ok && is_privilege_cancelled(&out) {
+            return (false, true);
+        }
         all_ok &= ok;
     }
-    all_ok
+    (all_ok, false)
 }
 
 pub fn remove_orphan_configs(dirs: &[PathBuf]) -> bool {

@@ -320,12 +320,20 @@ pub fn delete_one(id: &str) -> Result<String, String> {
     Ok(tf("Eliminato definitivamente: {}", &[&item.original_path]))
 }
 
+/// Esito della pulizia automatica della quarantena.
+pub struct PurgeOutcome {
+    pub removed: usize,
+    /// `true` se l'utente ha annullato la finestra pkexec: le voci rimaste
+    /// sono state reinserite nel manifesto e non vanno perse.
+    pub cancelled: bool,
+}
+
 /// Elimina automaticamente le voci più vecchie di `RETENTION_DAYS` giorni.
-pub fn purge_expired() -> Result<usize, String> {
+pub fn purge_expired() -> Result<PurgeOutcome, String> {
     let mut items = load()?;
     let expired: Vec<Item> = items.iter().filter(|i| is_expired(*i)).cloned().collect();
     if expired.is_empty() {
-        return Ok(0);
+        return Ok(PurgeOutcome { removed: 0, cancelled: false });
     }
     // Aggiorna prima il manifesto: se la scrittura fallisce i file restano
     // dov'erano e restano ripristinabili dalla UI.
@@ -334,14 +342,24 @@ pub fn purge_expired() -> Result<usize, String> {
 
     let mut removed = 0usize;
     let mut readded = false;
-    for item in expired {
+    let mut cancelled = false;
+    let mut iter = expired.into_iter();
+    while let Some(item) = iter.next() {
         match remove_stored(&item) {
             Ok(()) => removed += 1,
-            Err(_) => {
+            Err(e) => {
                 // Il file non si può cancellare: lo rimettiamo nel manifesto
                 // invece di lasciarlo orfano sul disco.
+                let cancelled_now = item.privileged && util::is_privilege_cancelled(&e);
                 items.push(item);
                 readded = true;
+                if cancelled_now {
+                    // Autorizzazione annullata: non tentare le altre voci, che
+                    // restano in quarantena e vanno reinserite nel manifesto.
+                    items.extend(iter);
+                    cancelled = true;
+                    break;
+                }
             }
         }
     }
@@ -352,7 +370,7 @@ pub fn purge_expired() -> Result<usize, String> {
         save(&items)
             .map_err(|e| tf("Errore nella scadenza della quarantena: {}", &[&e.to_string()]))?;
     }
-    Ok(removed)
+    Ok(PurgeOutcome { removed, cancelled })
 }
 
 impl App {
@@ -402,9 +420,16 @@ impl App {
                             "quarantine",
                             t("Pulizia della quarantena in corso..."),
                         );
+                        let mut cancelled = false;
                         match purge_expired() {
-                            Ok(n) => ch.send(Msg::QuarantineMessage(
-                                tf("Eliminati {} elementi scaduti.", &[&n]),
+                            Ok(o) if o.cancelled => {
+                                cancelled = true;
+                                let msg = crate::admin_cancel_message();
+                                ch.send(Msg::QuarantineMessage(msg.to_string(), true));
+                                ch.send(Msg::Log(format!("✘ {msg}")));
+                            }
+                            Ok(o) => ch.send(Msg::QuarantineMessage(
+                                tf("Eliminati {} elementi scaduti.", &[&o.removed]),
                                 false,
                             )),
                             Err(e) => ch.send(Msg::QuarantineMessage(e, true)),
@@ -413,7 +438,11 @@ impl App {
                             Ok(items) => ch.send(Msg::QuarantineItems(items)),
                             Err(e) => ch.send(Msg::Log(format!("✘ {e}"))),
                         }
-                        prog.finish(t("Pulizia della quarantena completata"));
+                        if cancelled {
+                            prog.cancel(crate::admin_cancel_message());
+                        } else {
+                            prog.finish(t("Pulizia della quarantena completata"));
+                        }
                     });
                 }
                 if self.busy {
@@ -523,6 +552,11 @@ impl App {
             self.spawn(ctx, move |ch: &Chan| {
                 match restore(&id) {
                     Ok(msg) => ch.send(Msg::QuarantineMessage(msg, false)),
+                    Err(e) if util::is_privilege_cancelled(&e) => {
+                        let msg = crate::admin_cancel_message();
+                        ch.send(Msg::Log(format!("✘ {msg}")));
+                        ch.send(Msg::QuarantineMessage(msg.to_string(), true));
+                    }
                     Err(e) => ch.send(Msg::QuarantineMessage(e, true)),
                 }
                 match load() {
@@ -535,6 +569,11 @@ impl App {
             let job: Job = Box::new(move |ch: &Chan| {
                 match delete_one(&id) {
                     Ok(msg) => ch.send(Msg::QuarantineMessage(msg, false)),
+                    Err(e) if util::is_privilege_cancelled(&e) => {
+                        let msg = crate::admin_cancel_message();
+                        ch.send(Msg::Log(format!("✘ {msg}")));
+                        ch.send(Msg::QuarantineMessage(msg.to_string(), true));
+                    }
                     Err(e) => ch.send(Msg::QuarantineMessage(e, true)),
                 }
                 match load() {
@@ -665,7 +704,9 @@ mod tests {
         items[0].epoch = now_epoch().saturating_sub(RETENTION_DAYS * DAY_SECS + 1);
         save(&items).expect("manifesto con scadenza");
 
-        assert_eq!(purge_expired().expect("purga"), 1);
+        let outcome = purge_expired().expect("purga");
+        assert_eq!(outcome.removed, 1);
+        assert!(!outcome.cancelled);
         assert!(!expired.exists());
         assert!(kept.is_file());
         let left = load().expect("manifesto dopo purga");

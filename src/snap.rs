@@ -56,6 +56,9 @@ pub fn remove_snap(package_name: &str) -> Result<(), String> {
         Ok(())
     } else {
         let detail = String::from_utf8_lossy(&output.stderr);
+        if crate::util::is_privilege_cancelled(&detail) {
+            return Err(crate::admin_cancel_message().to_string());
+        }
         let detail = detail.trim();
         let base = t("Rimozione terminata con errori: controlla l'output.");
         Err(if detail.is_empty() {
@@ -82,6 +85,9 @@ pub fn refresh_snap(package_name: Option<&str>) -> Result<(), String> {
         Ok(())
     } else {
         let detail = String::from_utf8_lossy(&output.stderr);
+        if crate::util::is_privilege_cancelled(&detail) {
+            return Err(crate::admin_cancel_message().to_string());
+        }
         let detail = detail.trim();
         let base = t("Operazione terminata con errori");
         Err(if detail.is_empty() {

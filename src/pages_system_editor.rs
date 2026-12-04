@@ -133,7 +133,9 @@ trap - EXIT"#;
             Ok(o) if o.status.success() => Ok(t(SAVE_OK_MSG).to_string()),
             Ok(o) => {
                 let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                if err.is_empty() {
+                if !crate::util::is_root() && crate::util::is_privilege_cancelled(&err) {
+                    Err(crate::admin_cancel_message().to_string())
+                } else if err.is_empty() {
                     Err(t("Salvataggio fallito o autorizzazione negata.").to_string())
                 } else {
                     Err(tf("Salvataggio fallito: {}", &[&err]))

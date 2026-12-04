@@ -88,7 +88,7 @@ const GUIDE: &[(&str, &[Entry])] = &[
             ),
             (
               "Risparmio energetico",
-              "Solo per i notebook: sceglie come il processore usa l'energia. Bilanciato è per l'uso di tutti i giorni, Performance dà la massima velocità consumando di più, Powersave fa durare di più la batteria, Origine ripristina le impostazioni precedenti. Su un PC fisso la funzione non è disponibile.",
+              "Solo per i notebook: sceglie come il processore usa l'energia. Bilanciato è per l'uso di tutti i giorni, Performance dà la massima velocità consumando di più, Powersave fa durare di più la batteria, Origine ripristina le impostazioni precedenti. Funziona anche sui notebook usati senza batteria inserita, collegati solo all'alimentatore. Su un PC fisso la funzione non è disponibile.",
               "Le impostazioni valgono fino al riavvio del computer.",
             ),
             (

@@ -1,6 +1,6 @@
 use crate::cleaner::{self, Kind};
 use crate::i18n::{t, tf};
-use crate::util::{home, run_shell, tail};
+use crate::util::{home, is_privilege_cancelled, run_shell, tail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -59,6 +59,9 @@ pub struct StepResult {
 pub struct OptimizeReport {
     pub entries: Vec<StepResult>,
     pub total_freed: u64,
+    /// `true` se l'utente ha annullato la richiesta di privilegi: il job deve
+    /// chiudere subito la barra invece di completare gli altri passaggi.
+    pub cancelled: bool,
 }
 
 impl OptimizeReport {
@@ -232,6 +235,19 @@ find /var/log -type f \\( -name '*.gz' -o -name '*.old' -o -regex '.*\\.[0-9]+' 
 
     let (sys_ok, sys_out) = run_shell(sys_script, true);
     let summary = tail(sys_out.trim(), 4).replace('\n', " | ");
+
+    if !sys_ok && is_privilege_cancelled(&sys_out) {
+        // L'utente ha chiuso la finestra pkexec: gli altri passaggi sono
+        // inutili e la barra va chiusa subito, non portata al 100%.
+        report.cancelled = true;
+        report.entries.push(StepResult {
+            status: StepStatus::Warning,
+            title: t("Riparazione pacchetti e dipendenze"),
+            detail: t("Operazione annullata: autorizzazione di amministratore non concessa.").to_string(),
+            freed_bytes: None,
+        });
+        return report;
+    }
 
     if sys_ok {
         report.entries.push(StepResult {

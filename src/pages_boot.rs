@@ -66,6 +66,105 @@ fn parse_duration_to_ms(s: &str) -> u64 {
     }
 }
 
+/// Esegue l'escaping richiesto dal campo `Exec` dei file `.desktop`.
+///
+/// `%` è un codice di campo e va raddoppiato; il backslash separa gli escape
+/// del file di configurazione e va raddoppiato a sua volta.
+fn desktop_exec_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '%' => out.push_str("%%"),
+            '\\' => out.push_str("\\\\"),
+            '\n' | '\r' => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn desktop_exec_unescape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '%' if chars.peek() == Some(&'%') => {
+                chars.next();
+                out.push('%');
+            }
+            '\\' if chars.peek() == Some(&'\\') => {
+                chars.next();
+                out.push('\\');
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Rimuove il quoting shell di un singolo argomento, incluso il classico
+/// `'\''` usato per rappresentare un apostrofo dentro apici singoli.
+fn shell_unquote(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\'' => {
+                let mut closed = false;
+                for inner in chars.by_ref() {
+                    if inner == '\'' {
+                        closed = true;
+                        break;
+                    }
+                    out.push(inner);
+                }
+                if !closed {
+                    return None;
+                }
+            }
+            '\\' => out.push(chars.next()?),
+            _ => out.push(ch),
+        }
+    }
+    Some(out)
+}
+
+/// Costruisce la riga `Exec=`: con un ritardo il comando deve passare da una
+/// shell esplicita, perché `Exec` non interpreta `&&`.
+pub(crate) fn autostart_exec_line(delay: u32, command: &str) -> String {
+    let command = command.trim();
+    if delay == 0 {
+        return desktop_exec_escape(command);
+    }
+    let shell_command = format!("sleep {} && {}", delay, command);
+    format!("sh -c {}", desktop_exec_escape(&util::shq(&shell_command)))
+}
+
+/// Estrae comando e ritardo sia dal nuovo wrapper `sh -c 'sleep N && ...'`
+/// sia dal vecchio formato `sleep N && ...`.
+pub(crate) fn parse_autostart_exec(raw: &str) -> (String, u32) {
+    let value = desktop_exec_unescape(raw.trim());
+    let inner = match value
+        .strip_prefix("sh -c ")
+        .or_else(|| value.strip_prefix("/bin/sh -c "))
+    {
+        Some(rest) => shell_unquote(rest).unwrap_or_else(|| rest.to_string()),
+        None => value,
+    };
+    if let Some(rest) = inner.strip_prefix("sleep ") {
+        if let Some((seconds, command)) = rest.split_once("&&") {
+            if let Ok(delay) = seconds.trim().parse::<u32>() {
+                return (command.trim().to_string(), delay);
+            }
+        }
+    }
+    (inner.trim().to_string(), 0)
+}
+
 pub fn read_autostart_items() -> Vec<AutostartItem> {
     let mut items = Vec::new();
     // `util::home()` risolve l'utente reale anche sotto pkexec/root.
@@ -95,20 +194,9 @@ pub fn read_autostart_items() -> Vec<AutostartItem> {
                             if let Some(n) = line.strip_prefix("Name=") {
                                 name = n.to_string();
                             } else if let Some(e) = line.strip_prefix("Exec=") {
-                                let exec_str = e.to_string();
-                                if exec_str.starts_with("sleep ") {
-                                    if let Some(idx) = exec_str.find("&&") {
-                                        let sleep_part = &exec_str[..idx];
-                                        if let Ok(sec) = sleep_part.trim_start_matches("sleep ").trim().parse::<u32>() {
-                                            delay_seconds = sec;
-                                        }
-                                        exec = exec_str[idx + 2..].trim().to_string();
-                                    } else {
-                                        exec = exec_str;
-                                    }
-                                } else {
-                                    exec = exec_str;
-                                }
+                                let (parsed_exec, parsed_delay) = parse_autostart_exec(e);
+                                exec = parsed_exec;
+                                delay_seconds = parsed_delay;
                             } else if let Some(h) = line.strip_prefix("Hidden=") {
                                 if h.to_lowercase() == "true" {
                                     enabled = false;
@@ -317,11 +405,7 @@ impl App {
         let file_path = autostart_dir.join(filename);
 
         let delay: u32 = self.new_autostart_delay.trim().parse().unwrap_or(0);
-        let final_exec = if delay > 0 {
-            format!("sleep {} && {}", delay, self.new_autostart_exec)
-        } else {
-            self.new_autostart_exec.clone()
-        };
+        let final_exec = autostart_exec_line(delay, &self.new_autostart_exec);
 
         let content = format!(
             "[Desktop Entry]\nType=Application\nName={}\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
@@ -391,5 +475,47 @@ impl App {
             }
             self.autostart_items = read_autostart_items();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autostart_con_ritardo_usa_una_shell_esplicita() {
+        let line = autostart_exec_line(5, "/usr/bin/foo --flag");
+        assert_eq!(line, "sh -c 'sleep 5 && /usr/bin/foo --flag'");
+        assert!(line.starts_with("sh -c "), "Exec non interpreta && da solo");
+        assert!(
+            !line.starts_with("sleep "),
+            "sleep non deve essere il programma eseguito direttamente"
+        );
+    }
+
+    #[test]
+    fn autostart_con_ritardo_zero_resta_il_comando_diretto() {
+        assert_eq!(autostart_exec_line(0, "/usr/bin/foo"), "/usr/bin/foo");
+    }
+
+    #[test]
+    fn parsing_roundtrip_del_wrapper_con_apostrofi_e_percentuali() {
+        let original = "printf '%s' 'ciao'";
+        let line = autostart_exec_line(12, original);
+        assert!(line.contains("100%%") == false);
+        let (command, delay) = parse_autostart_exec(&line);
+        assert_eq!(delay, 12);
+        assert_eq!(command, original);
+
+        let (command, delay) = parse_autostart_exec(&line.replace("ciao", "100%"));
+        assert_eq!(delay, 12);
+        assert_eq!(command, "printf '%s' '100%'");
+    }
+
+    #[test]
+    fn parsing_supporta_il_vecchio_formato_senza_shell() {
+        let (command, delay) = parse_autostart_exec("sleep 7 && /usr/bin/foo");
+        assert_eq!(delay, 7);
+        assert_eq!(command, "/usr/bin/foo");
     }
 }

@@ -476,6 +476,33 @@ mod tests {
         }
     }
 
+    /// La chiave mostrata quando l'utente annulla la finestra pkexec/Polkit
+    /// deve esistere e essere tradotta in tutte le lingue, non solo in italiano.
+    #[test]
+    fn chiave_annullamento_privilegi_tradotta_in_tutte_le_lingue() {
+        use std::collections::HashMap;
+
+        let key = "Operazione annullata: autorizzazione di amministratore non concessa.";
+        let rows: HashMap<&str, Vec<&str>> = data_rows(STRINGS_FILE)
+            .into_iter()
+            .map(|(_, fields)| (fields[0], fields[1..].to_vec()))
+            .collect();
+        let values = rows
+            .get(key)
+            .unwrap_or_else(|| panic!("chiave mancante in strings.tsv: {key}"));
+        assert_eq!(
+            values.len(),
+            langs().len() - 1,
+            "colonne mancanti per la chiave di annullamento"
+        );
+        for (index, value) in values.iter().enumerate() {
+            assert!(
+                !value.trim().is_empty(),
+                "traduzione vuota per la chiave di annullamento nella lingua {index}"
+            );
+        }
+    }
+
     #[test]
     fn traduzioni_e_fallback_funzionano_per_ogni_lingua() {
         let guard = crate::test_support::ENV_LOCK

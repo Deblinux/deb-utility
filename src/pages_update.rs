@@ -16,12 +16,14 @@ pub fn read_apt_upgradable() -> Vec<String> {
     o.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
 }
 
+/// Totale degli aggiornamenti disponibili: pacchetti APT + app Flatpak.
+pub fn combined_update_count(apt: usize, flatpak: usize) -> usize {
+    util::combined_update_total(apt, flatpak)
+}
+
 /// App Flatpak aggiornabili (richiede la rete: può essere lento).
 pub fn read_flatpak_updates() -> Vec<String> {
-    let (_, o) = util::run_shell(
-        "command -v flatpak >/dev/null 2>&1 && flatpak remote-ls --updates --columns=application,version 2>/dev/null",
-        false,
-    );
+    let (_, o) = util::run_shell(util::FLATPAK_UPDATES_SHELL, false);
     o.lines()
         .map(|l| l.replace('\t', "   ").trim().to_string())
         .filter(|l| !l.is_empty() && !l.to_lowercase().starts_with("application"))
@@ -43,17 +45,21 @@ fn stream_into(
     script: &str,
     privileged: bool,
     prog: &mut ProgressReporter,
-) -> bool {
+) -> (bool, String) {
     ch.send(Msg::Out(key, String::new()));
     if privileged {
         let wait = t("Attendo l'autorizzazione di amministratore...").to_string();
         ch.send(Msg::Live(key, wait.clone(), false));
         prog.status(wait);
     }
-    util::run_stream(script, privileged, |line, commit| {
+    let mut output = String::new();
+    let ok = util::run_stream(script, privileged, |line, commit| {
+        output.push_str(line);
+        output.push('\n');
         prog.track_line(line);
         ch.send(Msg::Live(key, line.to_string(), commit));
-    })
+    });
+    (ok, output)
 }
 
 /// Cerca aggiornamenti: APT (con output in tempo reale) e Flatpak in parallelo.
@@ -75,18 +81,24 @@ fn check_job() -> Job {
         });
         let mut apt_prog =
             ProgressReporter::start(ch, "upd_apt", t("Ricerca aggiornamenti APT in corso..."));
-        let ok = stream_into(ch, "upd_apt", APT_UPDATE, true, &mut apt_prog);
-        ch.send(Msg::Log(format!(
-            "{} apt-get update: {}",
-            mark(ok),
-            if ok {
-                t("Ricerca aggiornamenti completata")
-            } else {
-                t("Operazione terminata con errori")
-            }
-        )));
-        ch.send(Msg::UpdApt(read_apt_upgradable(), true));
-        apt_prog.finish(t("Ricerca aggiornamenti completata"));
+        let (ok, out) = stream_into(ch, "upd_apt", APT_UPDATE, true, &mut apt_prog);
+        if !ok && util::is_privilege_cancelled(&out) {
+            let msg = crate::admin_cancel_message();
+            ch.send(Msg::Log(format!("✘ {msg}")));
+            apt_prog.cancel(msg);
+        } else {
+            ch.send(Msg::Log(format!(
+                "{} apt-get update: {}",
+                mark(ok),
+                if ok {
+                    t("Ricerca aggiornamenti completata")
+                } else {
+                    t("Operazione terminata con errori")
+                }
+            )));
+            ch.send(Msg::UpdApt(read_apt_upgradable(), true));
+            apt_prog.finish(t("Ricerca aggiornamenti completata"));
+        }
         // Attende anche Flatpak: così `busy` resta true finché entrambe le
         // barre non sono completate e l'utente vede sempre lo stato reale.
         let _ = flat_handle.join();
@@ -104,7 +116,7 @@ fn upd_job(apt: bool, flat: bool, refresh: bool) -> Job {
                 ch2.send(Msg::Log(t("▶ Aggiorno le app Flatpak...").to_string()));
                 let mut flat_prog =
                     ProgressReporter::start(&ch2, "upd_flat", t("Aggiornamento app Flatpak in corso..."));
-                let ok = stream_into(&ch2, "upd_flat", FLATPAK_UPDATE, false, &mut flat_prog);
+                let (ok, _out) = stream_into(&ch2, "upd_flat", FLATPAK_UPDATE, false, &mut flat_prog);
                 ch2.send(Msg::Log(format!(
                     "{} Flatpak: {}",
                     mark(ok),
@@ -125,18 +137,24 @@ fn upd_job(apt: bool, flat: bool, refresh: bool) -> Job {
             let script = if refresh { format!("{APT_UPDATE} && {APT_UPGRADE}") } else { APT_UPGRADE.to_string() };
             let mut apt_prog =
                 ProgressReporter::start(ch, "upd_apt", t("Aggiornamento pacchetti APT in corso..."));
-            let ok = stream_into(ch, "upd_apt", &script, true, &mut apt_prog);
-            ch.send(Msg::Log(format!(
-                "{} APT: {}",
-                mark(ok),
-                if ok {
-                    t("Aggiornamento APT completato")
-                } else {
-                    t("Operazione terminata con errori")
-                }
-            )));
-            ch.send(Msg::UpdApt(read_apt_upgradable(), true));
-            apt_prog.finish(t("Aggiornamento APT completato"));
+            let (ok, out) = stream_into(ch, "upd_apt", &script, true, &mut apt_prog);
+            if !ok && util::is_privilege_cancelled(&out) {
+                let msg = crate::admin_cancel_message();
+                ch.send(Msg::Log(format!("✘ {msg}")));
+                apt_prog.cancel(msg);
+            } else {
+                ch.send(Msg::Log(format!(
+                    "{} APT: {}",
+                    mark(ok),
+                    if ok {
+                        t("Aggiornamento APT completato")
+                    } else {
+                        t("Operazione terminata con errori")
+                    }
+                )));
+                ch.send(Msg::UpdApt(read_apt_upgradable(), true));
+                apt_prog.finish(t("Aggiornamento APT completato"));
+            }
         }
         if let Some(h) = flat_handle {
             let _ = h.join();
@@ -150,6 +168,23 @@ impl App {
         self.bg(ctx, |ch| ch.send(Msg::UpdApt(read_apt_upgradable(), false)));
     }
 
+    /// Pubblica per la tray il totale combinato APT + Flatpak.
+    ///
+    /// APT è sempre noto quando arriva `Msg::UpdApt`; Flatpak resta `None`
+    /// finché la scheda non lo ha controllato, così la tray non perde il
+    /// conteggio rilevato dal proprio controllo periodico.
+    pub(crate) fn publish_updates_to_tray(&self) {
+        let counts = util::UpdateCounts::now(
+            Some(self.upd_apt.len()),
+            self.upd_flat_checked.then_some(self.upd_flat.len()),
+        );
+        if let Err(e) = util::publish_update_counts(counts) {
+            // Un errore di sincronizzazione non deve bloccare la UI: la tray
+            // continuerà a mostrare il risultato del proprio controllo.
+            eprintln!("DebUtility: impossibile sincronizzare la tray: {e}");
+        }
+    }
+
     pub(crate) fn ui_updates(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui::title(ui, t("Aggiornamenti"));
         ui::hint(
@@ -158,6 +193,7 @@ impl App {
         );
 
         let (na, nf) = (self.upd_apt.len(), self.upd_flat.len());
+        let total = combined_update_count(na, nf);
         let reboot = std::path::Path::new("/var/run/reboot-required").exists();
         ui::card(ui, |ui| {
             if na == 0 && !self.upd_checked {
@@ -177,6 +213,9 @@ impl App {
                     ui.label(egui::RichText::new(t("Nessun aggiornamento Flatpak.")).size(18.0).strong().color(ui::semantic_text(ui::GOOD)));
                 } else {
                     ui.label(egui::RichText::new(tf("{} aggiornamenti Flatpak disponibili", &[&nf])).size(18.0).strong());
+                }
+                if !self.upd_flat_loading && total > 0 {
+                    ui.label(egui::RichText::new(tf("Totale: {} aggiornamenti disponibili", &[&total])).strong());
                 }
             }
             if reboot {
@@ -247,5 +286,18 @@ impl App {
                     });
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn totale_aggiornamenti_somma_apt_e_flatpak() {
+        assert_eq!(combined_update_count(3, 7), 10);
+        assert_eq!(combined_update_count(0, 0), 0);
+        assert_eq!(combined_update_count(4, 0), 4);
+        assert_eq!(combined_update_count(0, 5), 5);
     }
 }

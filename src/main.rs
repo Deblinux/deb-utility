@@ -392,7 +392,25 @@ fn job_label(key: &'static str) -> &'static str {
     }
 }
 
+/// Messaggio localizzato comune a tutte le operazioni privilegiate annullate
+/// (finestra pkexec/Polkit chiusa o autorizzazione non concessa).
+pub(crate) fn admin_cancel_message() -> &'static str {
+    t("Operazione annullata: autorizzazione di amministratore non concessa.")
+}
+
 pub fn cmd_job(key: &'static str, script: String, privileged: bool) -> Job {
+    cmd_job_observed(key, script, privileged, None)
+}
+
+/// Come [`cmd_job`], ma segnala su un flag condiviso se l'operazione è stata
+/// annullata. Serve ai job composti (es. rimozione kernel) che devono evitare
+/// di avviare una nuova scansione dopo la chiusura della finestra pkexec.
+pub fn cmd_job_observed(
+    key: &'static str,
+    script: String,
+    privileged: bool,
+    cancelled_flag: Option<Arc<AtomicBool>>,
+) -> Job {
     Box::new(move |ch: &Chan| {
         let head: String = script.chars().take(90).collect::<String>().replace('\n', " ");
         ch.send(Msg::Log(format!("▶ {head}")));
@@ -404,7 +422,10 @@ pub fn cmd_job(key: &'static str, script: String, privileged: bool) -> Job {
             prog.status(wait);
         }
         let mut all = String::new();
+        let mut raw = String::new();
         let ok = util::run_stream(&script, privileged, |line, commit| {
+            raw.push_str(line);
+            raw.push('\n');
             if commit {
                 all.push_str(line);
                 all.push('\n');
@@ -412,6 +433,16 @@ pub fn cmd_job(key: &'static str, script: String, privileged: bool) -> Job {
             prog.track_line(line);
             ch.send(Msg::Live(key, line.to_string(), commit));
         });
+        let cancelled = privileged && !ok && util::is_privilege_cancelled(&raw);
+        if cancelled {
+            if let Some(flag) = &cancelled_flag {
+                flag.store(true, AtomicOrdering::SeqCst);
+            }
+            let msg = admin_cancel_message();
+            ch.send(Msg::Log(format!("✘ {msg}")));
+            prog.cancel(msg);
+            return;
+        }
         let mark = if ok { "✔" } else { "✘" };
         ch.send(Msg::Log(format!("{mark} {}", util::tail(all.trim(), 3).replace('\n', " | "))));
         prog.finish(if ok { t("Completato") } else { t("Operazione terminata con errori") });
@@ -423,6 +454,13 @@ pub fn fix_job(cmd: String) -> Job {
         ch.send(Msg::Log("▶ Applico la correzione...".into()));
         let mut prog = ProgressReporter::start(ch, "fixer", t("Applico la correzione..."));
         let (mut ok, mut out) = util::run_shell(&cmd, true);
+        if !ok && util::is_privilege_cancelled(&out) {
+            let msg = admin_cancel_message();
+            ch.send(Msg::Out("fixer", out));
+            ch.send(Msg::Log(format!("✘ {msg}")));
+            prog.cancel(msg);
+            return;
+        }
         let low_first = out.to_lowercase();
         if !ok && (low_first.contains("grub-pc") || low_first.contains("install_devices")) {
             ch.send(Msg::Log("▶ Rilevo il disco per configurare grub-pc senza terminale...".into()));
@@ -445,13 +483,18 @@ pub fn fix_job(cmd: String) -> Job {
                 tf("--- Riparazione automatica GRUB ({}) ---", &[&if ok2 { t("OK") } else { t("errore") }])
             );
         }
+        if !ok && util::is_privilege_cancelled(&out) {
+            let msg = admin_cancel_message();
+            ch.send(Msg::Out("fixer", out));
+            ch.send(Msg::Log(format!("✘ {msg}")));
+            prog.cancel(msg);
+            return;
+        }
         let low = out.to_lowercase();
         let head = if ok {
             t("✔ Completato")
         } else if low.contains("grub-pc") || low.contains("install_devices") {
             t("✘ Errore configurazione GRUB: usa la riparazione GRUB dedicata o verifica il disco di avvio")
-        } else if low.contains("not authorized") || low.contains("dismissed") || low.contains("permission denied") {
-            t("✘ Privilegi di amministratore non concessi o annullati")
         } else {
             t("✘ Errore durante la correzione")
         };
@@ -467,10 +510,19 @@ pub fn fix_job(cmd: String) -> Job {
 pub fn clean_and_scan_job(id: &'static str, kinds: Vec<cleaner::Kind>, with_checks: bool) -> Job {
     Box::new(move |ch: &Chan| {
         let mut prog = ProgressReporter::start(ch, id, t("Pulizia in corso..."));
-        for line in cleaner::clean_all_with_progress(&kinds, |cur, total, label| {
+        let report = cleaner::clean_all_with_progress_outcome(&kinds, |cur, total, label| {
             prog.phase(0.0, 0.6, cur, total, label)
-        }) {
+        });
+        for line in report.lines {
             ch.send(Msg::Log(line));
+        }
+        if report.cancelled {
+            // L'utente ha chiuso la finestra pkexec: non ha senso scansionare
+            // di nuovo né eseguire i controlli. La barra sparisce subito.
+            let msg = admin_cancel_message();
+            ch.send(Msg::Log(format!("✘ {msg}")));
+            prog.cancel(msg);
+            return;
         }
         ch.send(Msg::Sizes(cleaner::scan_with(|cur, total, label| {
             prog.phase(0.6, 0.35, cur, total, label)
@@ -536,7 +588,10 @@ pub fn restore_delete_job(points: Vec<restore_points::Point>) -> Job {
         ch.send(Msg::Log("▶ timeshift --delete / rimozione cartelle snapshot".into()));
         let script = restore_points::delete_script(&points);
         let mut all = String::new();
+        let mut raw = String::new();
         let ok = util::run_stream(&script, true, |line, commit| {
+            raw.push_str(line);
+            raw.push('\n');
             if commit {
                 all.push_str(line);
                 all.push('\n');
@@ -556,6 +611,14 @@ pub fn restore_delete_job(points: Vec<restore_points::Point>) -> Job {
                 ch.send(Msg::Live("restore", line.to_string(), commit));
             }
         });
+        if !ok && util::is_privilege_cancelled(&raw) {
+            let msg = admin_cancel_message();
+            ch.send(Msg::Out("restore", all));
+            ch.send(Msg::Log(format!("✘ {msg}")));
+            ch.send(Msg::RestoreMessage(msg.to_string(), true));
+            prog.cancel(msg);
+            return;
+        }
         let mark = if ok { "✔" } else { "✘" };
         ch.send(Msg::Log(format!(
             "{mark} {}",
@@ -665,6 +728,10 @@ pub struct App {
     upd_flat: Vec<String>,
     upd_checked: bool,
     upd_flat_loading: bool,
+    /// `true` dopo che la scheda ha controllato Flatpak almeno una volta: solo
+    /// allora il conteggio viene pubblicato alla tray (prima resta quello del
+    /// controllo periodico della tray).
+    upd_flat_checked: bool,
     live: HashMap<&'static str, String>,
     ram_modules: Vec<RamModule>,
     ram_arr: Vec<(String, String)>,
@@ -870,6 +937,7 @@ impl App {
             upd_flat: Vec::new(),
             upd_checked: false,
             upd_flat_loading: false,
+            upd_flat_checked: false,
             live: HashMap::new(),
             ram_modules: Vec::new(),
             ram_arr: Vec::new(),
@@ -977,9 +1045,13 @@ impl App {
             let mut prog = ProgressReporter::start(&ch, "startup", t("Avvio e controllo iniziale..."));
             // Scadenza automatica: vale anche se l'utente non apre mai la scheda.
             match quarantine::purge_expired() {
-                Ok(n) if n > 0 => {
+                Ok(o) if o.cancelled => {
                     ch.send(Msg::QuarantineItems(quarantine::load().unwrap_or_default()));
-                    ch.send(Msg::Log(tf("Eliminati {} file scaduti dalla quarantena.", &[&n])));
+                    ch.send(Msg::Log(format!("✘ {}", admin_cancel_message())));
+                }
+                Ok(o) if o.removed > 0 => {
+                    ch.send(Msg::QuarantineItems(quarantine::load().unwrap_or_default()));
+                    ch.send(Msg::Log(tf("Eliminati {} file scaduti dalla quarantena.", &[&o.removed])));
                 }
                 Ok(_) => {}
                 Err(e) => ch.send(Msg::Log(tf("Errore nella scadenza della quarantena: {}", &[&e]))),
@@ -999,6 +1071,9 @@ impl App {
             prog.status(t("Test della connessione di rete..."));
             ch.send(Msg::Net(pages_sys::net_test()));
             ch.send(Msg::InstalledSnaps(snap::get_installed_snaps().map_err(|e| e.to_string())));
+            // Conteggio APT noto anche alla tray fin dall'avvio; Flatpak resta
+            // al controllo periodico della tray finché non viene cercato qui.
+            ch.send(Msg::UpdApt(pages_update::read_apt_upgradable(), false));
             prog.finish(t("Controlli iniziali completati"));
         });
         app.load_icewm_menu();
@@ -1287,6 +1362,12 @@ impl App {
                 }
                 prog.track_line(line);
             });
+            if !ok && util::is_privilege_cancelled(&out) {
+                let msg = admin_cancel_message();
+                ch.send(Msg::Log(format!("✘ {msg}")));
+                prog.cancel(msg);
+                return;
+            }
             if !ok {
                 let tail = util::tail(out.trim(), 3).replace('\n', " | ");
                 ch.send(Msg::Log(tf(
@@ -1576,9 +1657,16 @@ impl App {
                         "quarantine",
                         t("Pulizia della quarantena in corso..."),
                     );
+                    let mut cancelled = false;
                     match quarantine::purge_expired() {
-                        Ok(n) => ch.send(Msg::QuarantineMessage(
-                            tf("Eliminati {} elementi scaduti.", &[&n]),
+                        Ok(o) if o.cancelled => {
+                            cancelled = true;
+                            let msg = admin_cancel_message();
+                            ch.send(Msg::QuarantineMessage(msg.to_string(), true));
+                            ch.send(Msg::Log(format!("✘ {msg}")));
+                        }
+                        Ok(o) => ch.send(Msg::QuarantineMessage(
+                            tf("Eliminati {} elementi scaduti.", &[&o.removed]),
                             false,
                         )),
                         Err(e) => ch.send(Msg::QuarantineMessage(e, true)),
@@ -1587,7 +1675,11 @@ impl App {
                         Ok(items) => ch.send(Msg::QuarantineItems(items)),
                         Err(e) => ch.send(Msg::Log(format!("✘ {e}"))),
                     }
-                    prog.finish(t("Pulizia della quarantena completata"));
+                    if cancelled {
+                        prog.cancel(admin_cancel_message());
+                    } else {
+                        prog.finish(t("Pulizia della quarantena completata"));
+                    }
                 });
             }
             Page::RestoreHistory => self.refresh_restore_history(ctx, false),
@@ -1719,8 +1811,17 @@ impl App {
                                 continue;
                             }
                             p.done = true;
-                            p.fraction = Some(1.0);
                             p.finished = Some(Instant::now());
+                            // Se l'ultima riga è un annullamento Polkit (job
+                            // che non ha chiamato `cancel`), non mostrare una
+                            // barra al 100% con l'etichetta "in corso".
+                            if util::is_privilege_cancelled(&p.detail) {
+                                p.cancelled = true;
+                                p.fraction = None;
+                                p.detail = admin_cancel_message().to_string();
+                            } else {
+                                p.fraction = Some(1.0);
+                            }
                         }
                         self.dev_progress = None;
                         self.kb_progress = None;
@@ -1852,10 +1953,15 @@ impl App {
                     if checked {
                         self.upd_checked = true;
                     }
+                    // Ogni variazione APT aggiorna subito la tray, anche se
+                    // Flatpak non è ancora stato controllato.
+                    self.publish_updates_to_tray();
                 }
                 Msg::UpdFlat(f) => {
                     self.upd_flat = f;
                     self.upd_flat_loading = false;
+                    self.upd_flat_checked = true;
+                    self.publish_updates_to_tray();
                 }
                 Msg::FlatLoading => self.upd_flat_loading = true,
                 Msg::Ram(arr, mods, msg) => {
@@ -2357,7 +2463,12 @@ impl App {
                     let targets: Vec<String> = self.disabled_snaps.iter().filter(|(_, sel)| *sel).map(|(s, _)| s.clone()).collect();
                     let job: Job = Box::new(move |ch: &Chan| {
                         ch.send(Msg::Log("▶ Rimozione vecchie revisioni Snap...".into()));
-                        let ok = cleaner::remove_disabled_snaps(&targets);
+                        let (ok, cancelled) = cleaner::remove_disabled_snaps(&targets);
+                        if cancelled {
+                            let msg = admin_cancel_message();
+                            ch.send(Msg::Log(format!("✘ {msg}")));
+                            return;
+                        }
                         ch.send(Msg::DisabledSnaps(cleaner::scan_disabled_snaps()));
                         if ok {
                             ch.send(Msg::Log("✔ Pulizia revisioni Snap completata.".into()));
@@ -2419,6 +2530,9 @@ impl App {
                     ch.send(Msg::Log("▶ Aggiorno tutti i pacchetti Snap...".into()));
                     match snap::refresh_snap(None) {
                         Ok(_) => ch.send(Msg::Log("✔ Aggiornamento Snap completato.".into())),
+                        Err(e) if e == admin_cancel_message() => {
+                            ch.send(Msg::Log(format!("✘ {e}")));
+                        }
                         Err(e) => ch.send(Msg::Log(format!("✘ Errore aggiornamento Snap: {e}"))),
                     }
                     // Rilettura nel job: la UI non scandisce mai a ogni frame.
@@ -2475,6 +2589,9 @@ impl App {
                                             ch.send(Msg::Log(format!("▶ Rimuovo lo snap '{}'...", app_name)));
                                             match snap::remove_snap(&app_name) {
                                                 Ok(_) => ch.send(Msg::Log(format!("✔ Snap '{}' rimosso con successo.", app_name))),
+                                                Err(e) if e == admin_cancel_message() => {
+                                                    ch.send(Msg::Log(format!("✘ {e}")));
+                                                }
                                                 Err(e) => ch.send(Msg::Log(format!("✘ Errore rimozione snap: {e}"))),
                                             }
                                             ch.send(Msg::InstalledSnaps(snap::get_installed_snaps().map_err(|e| e.to_string())));
@@ -3717,10 +3834,17 @@ fn ui_safe_optimize(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
                     let rep = safe_optimize::run_safe_optimize_report_with(|cur, total, phase| {
                         prog.step(cur, total, phase)
                     });
+                    let cancelled = rep.cancelled;
                     for line in rep.clone().into_log_lines() {
                         ch.send(Msg::Log(line));
                     }
                     ch.send(Msg::SafeOptimizeReport(rep));
+                    if cancelled {
+                        let msg = admin_cancel_message();
+                        ch.send(Msg::Log(format!("✘ {msg}")));
+                        prog.cancel(msg);
+                        return;
+                    }
                     prog.status(t("Verifica dello stato del sistema..."));
                     ch.send(Msg::Sizes(cleaner::scan_with(|c, t, l| prog.step(c, t, crate::i18n::tr(l)))));
                     ch.send(Msg::Checks(health::run_checks()));
@@ -4712,8 +4836,8 @@ mod cli {
             .collect();
 
         let mut ok = true;
-        let logs = cleaner::clean_all_with_progress(&kinds, |_, _, _| {});
-        for line in logs {
+        let outcome = cleaner::clean_all_with_progress_outcome(&kinds, |_, _, _| {});
+        for line in outcome.lines {
             if line.starts_with('✘') {
                 ok = false;
                 report.warnings.push(line.clone());
@@ -4727,11 +4851,27 @@ mod cli {
             }
         }
 
+        if outcome.cancelled {
+            // Autorizzazione annullata: non avviare altre richieste pkexec.
+            let msg = format!("✘ {}", crate::admin_cancel_message());
+            report.warnings.push(msg.clone());
+            report.logs.push(msg);
+            report.freed_bytes = Some(freed);
+            return false;
+        }
+
         if selection.has("rc_packages") {
             let rc: Vec<String> = cleaner::scan_rc_pkgs().into_iter().map(|(n, _)| n).collect();
             if !rc.is_empty() {
                 let names = rc.iter().map(|p| util::shq(p)).collect::<Vec<_>>().join(" ");
                 let (res, out) = util::run_shell(&format!("apt-get purge -y {names}"), true);
+                if !res && util::is_privilege_cancelled(&out) {
+                    let msg = format!("✘ {}", crate::admin_cancel_message());
+                    report.warnings.push(msg.clone());
+                    report.logs.push(msg);
+                    report.freed_bytes = Some(freed);
+                    return false;
+                }
                 report.logs.push(format!("{} {}: {}", if res { "✔" } else { "✘" }, t("Residui APT (pacchetti rc)"), util::tail(out.trim(), 3).replace('\n', " | ")));
                 if !res {
                     ok = false;

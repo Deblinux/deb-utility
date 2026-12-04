@@ -27,6 +27,10 @@ pub struct Progress {
     /// `None` = avanzamento non misurabile: la barra viene animata.
     pub fraction: Option<f32>,
     pub done: bool,
+    /// `true` quando l'operazione è stata annullata (es. finestra pkexec
+    /// chiusa): la barra sparisce subito, senza restare al 100% per qualche
+    /// secondo con l'etichetta "in corso".
+    pub cancelled: bool,
     pub started: Instant,
     pub finished: Option<Instant>,
     /// `true` per i job avviati con `App::bg()`: non devono essere chiusi
@@ -45,6 +49,7 @@ impl Progress {
             detail: String::new(),
             fraction: None,
             done: false,
+            cancelled: false,
             started: Instant::now(),
             finished: None,
             background: false,
@@ -59,14 +64,22 @@ impl Progress {
     }
 
     pub fn percent(&self) -> Option<u32> {
+        if self.cancelled {
+            return None;
+        }
         self.fraction
             .filter(|f| f.is_finite())
             .map(|f| (f.clamp(0.0, 1.0) * 100.0).round() as u32)
     }
 
     /// Una barra completata resta sullo schermo qualche secondo, così l'utente
-    /// vede che l'operazione è finita, poi scompare da sola.
+    /// vede che l'operazione è finita, poi scompare da sola. Una barra
+    /// annullata invece non è mai visibile: la cancellazione viene comunicata
+    /// dal log e dalla barra di stato.
     pub fn visible(&self) -> bool {
+        if self.cancelled {
+            return false;
+        }
         if !self.done {
             return true;
         }
@@ -91,6 +104,7 @@ pub struct ProgressReporter {
     last_fraction: Option<f32>,
     last_detail: String,
     background: bool,
+    cancelled: bool,
     generation: Option<u64>,
 }
 
@@ -107,6 +121,7 @@ impl ProgressReporter {
             last_fraction: None,
             last_detail: String::new(),
             background: ch.background,
+            cancelled: false,
             generation: None,
         };
         r.emit_snapshot(false);
@@ -160,6 +175,16 @@ impl ProgressReporter {
     /// Chiude l'operazione: percentuale al 100% e stato "completato".
     pub fn finish(mut self, detail: impl Into<String>) {
         self.fraction = Some(1.0);
+        self.detail = shorten(detail.into());
+        self.emit_snapshot(true);
+    }
+
+    /// Chiude subito l'operazione perché l'utente ha annullato la richiesta di
+    /// privilegi (pkexec/Polkit). La barra non resta al 100%: viene nascosta
+    /// immediatamente e il messaggio localizzato resta nel log/barra di stato.
+    pub fn cancel(mut self, detail: impl Into<String>) {
+        self.cancelled = true;
+        self.fraction = None;
         self.detail = shorten(detail.into());
         self.emit_snapshot(true);
     }
@@ -224,6 +249,7 @@ impl ProgressReporter {
             detail: self.detail.clone(),
             fraction: self.fraction,
             done,
+            cancelled: self.cancelled,
             started: self.started,
             finished: if done { Some(Instant::now()) } else { None },
             background: self.background,
@@ -263,4 +289,32 @@ fn percent_in(s: &str) -> Option<f32> {
         i += 1;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn una_barra_annullata_sparisce_subito_e_non_mostra_percentuali() {
+        let mut p = Progress::new("test", "Operazione in corso...");
+        p.done = true;
+        p.cancelled = true;
+        p.fraction = Some(1.0);
+        p.finished = Some(Instant::now());
+
+        assert!(!p.visible(), "la barra annullata non deve restare visibile");
+        assert_eq!(p.percent(), None, "niente 100% su un'operazione annullata");
+    }
+
+    #[test]
+    fn una_barra_completata_resta_visibile_per_qualche_secondo() {
+        let mut p = Progress::new("test", "Operazione in corso...");
+        p.done = true;
+        p.fraction = Some(1.0);
+        p.finished = Some(Instant::now());
+
+        assert!(p.visible());
+        assert_eq!(p.percent(), Some(100));
+    }
 }

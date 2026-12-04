@@ -9,6 +9,8 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub struct KernelPackage {
@@ -297,9 +299,16 @@ impl App {
         }
         let args = targets.iter().map(|p| util::shq(p)).collect::<Vec<_>>().join(" ");
         let script = format!("apt-get purge -y {args} && update-grub");
-        let purge = crate::cmd_job("kernel_boot", script, true);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let purge_flag = cancelled.clone();
+        let purge = crate::cmd_job_observed("kernel_boot", script, true, Some(purge_flag));
         let job: Job = Box::new(move |ch: &Chan| {
             purge(ch);
+            if cancelled.load(AtomicOrdering::SeqCst) {
+                // Autorizzazione annullata: non riavviare la scansione né
+                // mostrare una nuova barra al 100% con etichetta "in corso".
+                return;
+            }
             let mut prog = ProgressReporter::start(
                 ch,
                 "kernel_boot",

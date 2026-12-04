@@ -616,6 +616,7 @@ pub fn action_job(entry: Entry, action: Action) -> Job {
         if privileged {
             prog.status(t("Attendo l'autorizzazione di amministratore..."));
         }
+        let mut cancelled = false;
 
         let result: Result<String, String> = if is_quarantine {
             let qid = entry.id.strip_prefix("q:").unwrap_or(&entry.id);
@@ -639,8 +640,9 @@ pub fn action_job(entry: Entry, action: Action) -> Job {
                     });
                     if !ok {
                         let tail = util::tail(out.trim(), 2).replace('\n', " | ");
-                        if permission_denied(&out) {
-                            Err(t("Operazione annullata: autorizzazione di amministratore non concessa.").to_string())
+                        if permission_denied(&out) || util::is_privilege_cancelled(&out) {
+                            cancelled = true;
+                            Err(crate::admin_cancel_message().to_string())
                         } else if tail.is_empty() {
                             Err(t("Operazione terminata con errori").to_string())
                         } else {
@@ -668,9 +670,9 @@ pub fn action_job(entry: Entry, action: Action) -> Job {
                 }
             }
             Err(err) => {
-                let msg = if permission_denied(&err) {
-                    t("Operazione annullata: autorizzazione di amministratore non concessa.")
-                        .to_string()
+                cancelled |= permission_denied(&err) || util::is_privilege_cancelled(&err);
+                let msg = if cancelled {
+                    crate::admin_cancel_message().to_string()
                 } else {
                     match action {
                         Action::Restore => tf("Errore durante il ripristino: {}", &[&err]),
@@ -680,11 +682,15 @@ pub fn action_job(entry: Entry, action: Action) -> Job {
                 ch.send(Msg::RestoreHistoryMessage(msg, true));
             }
         }
-        prog.finish(if action == Action::Restore {
-            t("Ripristino completato")
+        if cancelled {
+            prog.cancel(crate::admin_cancel_message());
         } else {
-            t("Eliminazione completata")
-        });
+            prog.finish(if action == Action::Restore {
+                t("Ripristino completato")
+            } else {
+                t("Eliminazione completata")
+            });
+        }
     })
 }
 
@@ -714,6 +720,7 @@ impl App {
                 t("Lettura dei backup protetti in corso..."),
             );
             prog.status(t("Attendo l'autorizzazione di amministratore..."));
+            let mut cancelled = false;
             match scan(true) {
                 Ok(result) => {
                     ch.send(Msg::RestoreHistoryItems(result.entries, result.restricted));
@@ -722,9 +729,23 @@ impl App {
                         false,
                     ));
                 }
-                Err(e) => ch.send(Msg::RestoreHistoryMessage(e, true)),
+                Err(e) => {
+                    cancelled = permission_denied(&e)
+                        || util::is_privilege_cancelled(&e)
+                        || e == t("Lettura annullata: autorizzazione di amministratore non concessa.");
+                    let msg = if cancelled {
+                        crate::admin_cancel_message().to_string()
+                    } else {
+                        e
+                    };
+                    ch.send(Msg::RestoreHistoryMessage(msg, true));
+                }
             }
-            prog.finish(t("Aggiornamento elenco completato"));
+            if cancelled {
+                prog.cancel(crate::admin_cancel_message());
+            } else {
+                prog.finish(t("Aggiornamento elenco completato"));
+            }
         });
     }
 

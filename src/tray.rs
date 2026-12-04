@@ -83,6 +83,7 @@ const K_FLATPAK_MISSING: &str = "Flatpak: non installato";
 const K_FLATPAK_FAILED: &str = "Flatpak: controllo non riuscito";
 const K_FLATPAK_CURRENT: &str = "Flatpak: aggiornato";
 const K_FLATPAK_UPDATES: &str = "Flatpak: {} aggiornamenti";
+const K_TOTAL_UPDATES: &str = "Totale: {} aggiornamenti disponibili";
 const K_SYSTEM_FAILED: &str = "Sistema: controllo non riuscito";
 const K_SYSTEM_OK: &str = "Sistema: nessun problema";
 const K_SYSTEM_ISSUES: &str = "Sistema: {} problemi";
@@ -110,6 +111,7 @@ const TRAY_KEYS: &[&str] = &[
     K_FLATPAK_FAILED,
     K_FLATPAK_CURRENT,
     K_FLATPAK_UPDATES,
+    K_TOTAL_UPDATES,
     K_SYSTEM_FAILED,
     K_SYSTEM_OK,
     K_SYSTEM_ISSUES,
@@ -168,10 +170,40 @@ pub struct FlatpakStatus {
     pub failed: bool,
 }
 
+/// Estrae l'ID applicazione da un token di `flatpak remote-ls`.
+///
+/// Accetta sia i riferimenti completi (`app/org.gnome.GIMP/x86_64/stable`)
+/// sia i soli ID (`org.gnome.GIMP`). Nomi localizzati, intestazioni e versioni
+/// numeriche (es. `26.08`) vengono scartati.
+fn flatpak_app_id(token: &str) -> Option<&str> {
+    let token = token.trim();
+    let lower = token.to_ascii_lowercase();
+    if lower == "ref"
+        || lower == "application"
+        || lower == "id"
+        || lower == "error:"
+        || lower.starts_with("looking")
+    {
+        return None;
+    }
+    let id = token.strip_prefix("app/").unwrap_or(token);
+    let id = id.split('/').next().unwrap_or("").trim();
+    // Un ID Flatpak è un nome reverse-DNS che contiene almeno un punto e
+    // delle lettere: così non contiamo una versione come `3.2.8` o `26.08`.
+    let looks_like_id = id.contains('.')
+        && id.chars().any(|c| c.is_ascii_alphabetic())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    looks_like_id.then_some(id)
+}
+
 /// Analizza l'output di `flatpak remote-ls --updates`.
 ///
-/// La prima colonna è il riferimento (`app/id/x86_64/stable` oppure `id`);
-/// righe di avviso o intestazioni non vengono contate.
+/// L'ID applicazione può non essere la prima colonna: senza
+/// `--columns=application`, ad esempio, la prima colonna è il nome
+/// localizzato (`Firefox`). Cerchiamo quindi l'ID in qualsiasi colonna, così
+/// il conteggio coincide con quello della scheda «Aggiornamenti».
 pub fn parse_flatpak_updates(output: &str) -> FlatpakStatus {
     let mut status = FlatpakStatus::default();
     for line in output.lines() {
@@ -179,17 +211,13 @@ pub fn parse_flatpak_updates(output: &str) -> FlatpakStatus {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let first = line.split_whitespace().next().unwrap_or("");
-        let lower = first.to_ascii_lowercase();
-        if lower == "ref" || lower == "application" || lower == "error:" || lower.starts_with("looking")
-        {
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("error:") || lower.starts_with("warning:") {
             continue;
         }
-        let id = first.strip_prefix("app/").unwrap_or(first);
-        let id = id.split('/').next().unwrap_or("").trim();
-        if id.is_empty() || !id.contains('.') {
+        let Some(id) = line.split_whitespace().find_map(flatpak_app_id) else {
             continue;
-        }
+        };
         status.updates += 1;
         if status.apps.len() < MAX_LISTED && !status.apps.iter().any(|a| a == id) {
             status.apps.push(id.to_string());
@@ -594,15 +622,63 @@ pub fn about_details_in(status: &Status, debutility_running: bool, lang: usize) 
     about_text_in(status, debutility_running, lang)
 }
 
-/// Decisione pura dello stato visivo della tray: `true` quando ci sono
-/// aggiornamenti APT o Flatpak (icona rossa), `false` quando il sistema è
-/// aggiornato (icona normale).
+/// Totale combinato degli aggiornamenti APT e Flatpak (es. 3 + 7 = 10).
+pub fn total_updates(status: &Status) -> usize {
+    util::combined_update_total(status.apt.upgrades, status.flatpak.updates)
+}
+
+/// Stato visivo scelto per la tray.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayIconState {
+    /// Nessun aggiornamento: logo normale.
+    Normal,
+    /// Almeno un aggiornamento APT o Flatpak: logo rosso di segnalazione.
+    Updates,
+}
+
+/// Decisione pura dello stato visivo della tray, basata sul totale combinato.
+pub fn tray_icon_state(status: &Status) -> TrayIconState {
+    if total_updates(status) > 0 {
+        TrayIconState::Updates
+    } else {
+        TrayIconState::Normal
+    }
+}
+
+/// Compatibilità: `true` quando la tray deve segnalare aggiornamenti.
 pub fn has_updates(status: &Status) -> bool {
-    status.apt.upgrades > 0 || status.flatpak.updates > 0
+    tray_icon_state(status) == TrayIconState::Updates
+}
+
+/// Applica i conteggi pubblicati dalla scheda «Aggiornamenti» allo stato della
+/// tray. Le sorgenti `None` restano invariate: la tray conserva il valore del
+/// proprio controllo periodico finché la GUI non le ha controllate.
+pub fn merge_published_counts(status: &mut Status, published: util::UpdateCounts) {
+    if let Some(apt) = published.apt {
+        status.apt.upgrades = apt;
+        status.apt.failed = false;
+        if apt == 0 {
+            status.apt.security = 0;
+        }
+    }
+    if let Some(flatpak) = published.flatpak {
+        // Un conteggio positivo prova che Flatpak è installato; con 0 non
+        // forziamo la disponibilità, così «non installato» resta corretto.
+        if flatpak > 0 {
+            status.flatpak.available = true;
+        }
+        status.flatpak.updates = flatpak;
+        status.flatpak.failed = false;
+    }
 }
 
 fn status_tooltip_in(status: &Status, lang: usize) -> String {
     let mut text = status_summary_in(status, lang);
+    let total = total_updates(status);
+    if !status.checking && total > 0 {
+        text.push('\n');
+        text.push_str(&trf(K_TOTAL_UPDATES, lang, &[&total.to_string()]));
+    }
     if let Some(secs) = status.last_check {
         let clock = format_clock(secs);
         text.push('\n');
@@ -785,7 +861,7 @@ fn check_all() -> Status {
         },
     };
     let flatpak = if flatpak_available() {
-        match run_capture("flatpak", &["remote-ls", "--updates"]) {
+        match run_capture("flatpak", &util::FLATPAK_UPDATES_ARGS) {
             Ok(out) => {
                 let mut parsed = parse_flatpak_updates(&out);
                 parsed.available = true;
@@ -830,6 +906,10 @@ struct TrayState {
     ui_dirty: AtomicBool,
     /// Indice in `language_codes(LANG_DATA)`, rilevato all'avvio.
     lang: usize,
+    /// Ultimi conteggi pubblicati dalla scheda «Aggiornamenti».
+    published: Mutex<Option<util::UpdateCounts>>,
+    /// Percorso del file condiviso, risolto una sola volta all'avvio.
+    update_counts_path: Option<PathBuf>,
 }
 
 impl TrayState {
@@ -838,6 +918,39 @@ impl TrayState {
         status_summary_in(&status, self.lang)
     }
 
+    /// Legge il file pubblicato dalla GUI, se disponibile.
+    fn read_published_counts(&self) -> Option<util::UpdateCounts> {
+        let path = self.update_counts_path.as_ref()?;
+        let text = std::fs::read_to_string(path).ok()?;
+        util::UpdateCounts::decode(&text)
+    }
+
+    /// Rilegge i conteggi pubblicati e li applica allo stato della tray.
+    /// Restituisce `true` solo quando il valore cambia, così l'icona viene
+    /// ridisegnata subito senza farlo a ogni tick del loop GTK.
+    fn sync_published_counts(&self) -> bool {
+        let Some(published) = self.read_published_counts() else {
+            return false;
+        };
+        let mut slot = self.published.lock().unwrap_or_else(|e| e.into_inner());
+        if *slot == Some(published) {
+            return false;
+        }
+        *slot = Some(published);
+        drop(slot);
+        let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        merge_published_counts(&mut status, published);
+        true
+    }
+
+    /// Conteggi pubblicati noti (file o ultimo valore letto).
+    fn latest_published_counts(&self) -> Option<util::UpdateCounts> {
+        if let Some(published) = self.read_published_counts() {
+            *self.published.lock().unwrap_or_else(|e| e.into_inner()) = Some(published);
+            return Some(published);
+        }
+        *self.published.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 /// Voci che aprono DebUtility: a ciascuna corrisponde un figlio monitorato.
@@ -1312,7 +1425,15 @@ fn run_check(state: &Arc<TrayState>) {
     }
     state.ui_dirty.store(true, Ordering::Release);
 
-    let fresh = check_all();
+    // Istante di inizio: i conteggi pubblicati dopo questo momento sono più
+    // freschi del controllo in corso e non vanno sovrascritti dal risultato.
+    let started_at = util::epoch_secs();
+    let mut fresh = check_all();
+    if let Some(published) = state.latest_published_counts() {
+        if published.updated_at >= started_at {
+            merge_published_counts(&mut fresh, published);
+        }
+    }
     {
         let mut status = state.status.lock().unwrap_or_else(|e| e.into_inner());
         *status = fresh;
@@ -1523,7 +1644,11 @@ fn main() {
         refresh,
         ui_dirty: AtomicBool::new(true),
         lang,
+        published: Mutex::new(None),
+        update_counts_path: util::update_counts_path().ok(),
     });
+    // Allinea subito la tray ai conteggi eventualmente già pubblicati dalla GUI.
+    state.sync_published_counts();
     let launch_guard = Rc::new(LaunchGuard::new());
 
     let about_window: Rc<RefCell<Option<AboutLabels>>> = Rc::new(RefCell::new(None));
@@ -1571,7 +1696,10 @@ fn main() {
     let poll_cache = Rc::clone(&icon_cache);
     let poll_about = Rc::clone(&about_window);
     gtk::glib::timeout_add_local(Duration::from_millis(500), move || {
-        if poll_state.ui_dirty.swap(false, Ordering::AcqRel) {
+        // Prima i conteggi pubblicati dalla GUI: ogni cambio di APT o Flatpak
+        // aggiorna immediatamente icona e tooltip.
+        let published_changed = poll_state.sync_published_counts();
+        if published_changed || poll_state.ui_dirty.swap(false, Ordering::AcqRel) {
             apply_status_to_icon(&poll_icon, &poll_state, &poll_cache);
         }
         sync_launch_items(&poll_guard);
@@ -1622,6 +1750,43 @@ mod tests {
         assert_eq!(status.updates, 2);
         assert_eq!(status.apps, vec!["org.signal.Signal", "org.gnome.GIMP"]);
         assert_eq!(parse_flatpak_updates(""), FlatpakStatus::default());
+    }
+
+    #[test]
+    fn flatpak_con_nome_localizzato_conta_gli_id_non_la_prima_colonna() {
+        // Output reale di `flatpak remote-ls --updates` senza
+        // `--columns`: la prima colonna è il nome, l'ID è la seconda. Il
+        // parser precedente leggeva solo la prima colonna e contava 0,
+        // mostrando «Flatpak: aggiornato» anche con aggiornamenti disponibili.
+        let out = [
+            "GNU Image Manipulation Program\torg.gimp.GIMP\t3.2.8\tstable\tx86_64",
+            "Firefox\torg.mozilla.firefox\t161.0\tstable\tx86_64",
+            "Mesa\torg.freedesktop.Platform.GL.default\t26.2.8\t26.08\tx86_64",
+            "Mesa (Extra)\torg.freedesktop.Platform.GL.default\t26.2.8\t26.08-extra\tx86_64",
+            "Codecs Extra Extension\torg.freedesktop.Platform.codecs-extra\t\t26.08-extra\tx86_64",
+            "Freedesktop Platform\torg.freedesktop.Platform\tfreedesktop-sdk-26.08.5\t26.08\tx86_64",
+            "GNOME Application Platform version 51\torg.gnome.Platform\t\t51\tx86_64",
+        ]
+        .join("\n");
+        let status = parse_flatpak_updates(&out);
+        assert_eq!(status.updates, 7);
+        assert!(status.apps.contains(&"org.gimp.GIMP".to_string()));
+        assert!(status.apps.contains(&"org.freedesktop.Platform.GL.default".to_string()));
+        assert!(!status.apps.iter().any(|a| a == "Firefox"));
+        assert!(!status.apps.iter().any(|a| a == "3.2.8"));
+
+        // Stesso conteggio con le colonne esplicite usate dalla GUI/tray.
+        let columns = [
+            "org.gimp.GIMP\t3.2.8",
+            "org.mozilla.firefox\t161.0",
+            "org.freedesktop.Platform.GL.default\t26.2.8",
+            "org.freedesktop.Platform.GL.default\t26.2.8",
+            "org.freedesktop.Platform.codecs-extra",
+            "org.freedesktop.Platform\tfreedesktop-sdk-26.08.5",
+            "org.gnome.Platform",
+        ]
+        .join("\n");
+        assert_eq!(parse_flatpak_updates(&columns).updates, status.updates);
     }
 
     #[test]
@@ -1879,23 +2044,97 @@ mod tests {
     }
 
     #[test]
-    fn stato_visivo_has_updates_puro() {
-        let base = Status::default();
-        assert!(!has_updates(&base));
+    fn totale_combinato_e_icona_della_tray() {
+        let mut status = Status::default();
+        assert_eq!(total_updates(&status), 0);
+        assert_eq!(tray_icon_state(&status), TrayIconState::Normal);
+        assert!(!has_updates(&status));
 
-        let mut apt_only = base.clone();
+        status.apt.upgrades = 3;
+        status.flatpak.updates = 7;
+        status.flatpak.available = true;
+        assert_eq!(total_updates(&status), 10);
+        assert_eq!(tray_icon_state(&status), TrayIconState::Updates);
+        assert!(has_updates(&status));
+        let tooltip = status_tooltip(&status);
+        assert!(
+            tooltip.contains("Totale: 10 aggiornamenti disponibili"),
+            "tooltip senza totale combinato: {tooltip:?}"
+        );
+
+        // Anche una sola sorgente positiva segnala gli aggiornamenti.
+        let mut apt_only = Status::default();
         apt_only.apt.upgrades = 2;
-        assert!(has_updates(&apt_only));
+        assert_eq!(tray_icon_state(&apt_only), TrayIconState::Updates);
 
         let mut flatpak_only = Status::default();
         flatpak_only.flatpak.updates = 1;
         flatpak_only.flatpak.available = true;
-        assert!(has_updates(&flatpak_only));
+        assert_eq!(tray_icon_state(&flatpak_only), TrayIconState::Updates);
 
-        let mut none = Status::default();
-        none.apt.upgrades = 0;
-        none.flatpak.updates = 0;
-        assert!(!has_updates(&none));
+        // Tornando a zero la segnalazione sparisce.
+        status.apt.upgrades = 0;
+        status.flatpak.updates = 0;
+        assert_eq!(total_updates(&status), 0);
+        assert_eq!(tray_icon_state(&status), TrayIconState::Normal);
+        assert!(!has_updates(&status));
+        assert!(!status_tooltip(&status).contains("Totale:"));
+    }
+
+    #[test]
+    fn conteggi_pubblicati_aggiornano_la_tray() {
+        let mut status = Status::default();
+        status.apt.upgrades = 1;
+        status.flatpak.updates = 2;
+        status.flatpak.available = true;
+        assert_eq!(tray_icon_state(&status), TrayIconState::Updates);
+
+        // La GUI ha ricontrollato solo APT: Flatpak resta quello della tray.
+        merge_published_counts(&mut status, util::UpdateCounts::new(Some(0), None));
+        assert_eq!(status.apt.upgrades, 0);
+        assert_eq!(status.flatpak.updates, 2);
+        assert_eq!(total_updates(&status), 2);
+        assert_eq!(tray_icon_state(&status), TrayIconState::Updates);
+
+        // La GUI ha completato entrambi: totale 0, segnalazione rimossa.
+        merge_published_counts(&mut status, util::UpdateCounts::new(Some(0), Some(0)));
+        assert_eq!(total_updates(&status), 0);
+        assert_eq!(tray_icon_state(&status), TrayIconState::Normal);
+
+        // Un nuovo totale positivo riaccende subito la segnalazione.
+        merge_published_counts(&mut status, util::UpdateCounts::new(Some(3), Some(7)));
+        assert_eq!(total_updates(&status), 10);
+        assert_eq!(tray_icon_state(&status), TrayIconState::Updates);
+    }
+
+    #[test]
+    fn flatpak_positivo_pubblicato_aggiorna_stato_icona_e_about() {
+        // La tray parte da «aggiornato»: il conteggio positivo pubblicato
+        // dalla scheda «Aggiornamenti» deve sostituirlo ovunque.
+        let mut status = Status::default();
+        status.flatpak.available = true;
+        assert!(status_summary(&status).contains("Flatpak: aggiornato"));
+
+        merge_published_counts(&mut status, util::UpdateCounts::new(Some(0), Some(7)));
+
+        assert_eq!(status.flatpak.updates, 7);
+        assert!(status.flatpak.available);
+        assert_eq!(tray_icon_state(&status), TrayIconState::Updates);
+        assert!(has_updates(&status));
+
+        let summary = status_summary(&status);
+        assert!(
+            summary.contains("Flatpak: 7 aggiornamenti"),
+            "stato tray non aggiornato: {summary:?}"
+        );
+        assert!(!summary.contains("Flatpak: aggiornato"));
+
+        let about = about_text_in(&status, true, 0);
+        assert!(
+            about.contains("Flatpak: 7 aggiornamenti"),
+            "finestra Informazioni non aggiornata: {about:?}"
+        );
+        assert!(!about.contains("Flatpak: aggiornato"));
     }
 
     #[test]

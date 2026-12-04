@@ -118,6 +118,68 @@ pub(crate) fn collect_repo_entries() -> Vec<RepoEntry> {
     out
 }
 
+fn collect_repo_entries_from(main_file: &Path, list_d: Option<&Path>) -> Vec<RepoEntry> {
+    let mut files = Vec::new();
+    if fs::symlink_metadata(main_file)
+        .map(|m| m.file_type().is_file())
+        .unwrap_or(false)
+    {
+        files.push(main_file.to_path_buf());
+    }
+    if let Some(dir) = list_d {
+        if let Ok(rd) = fs::read_dir(dir) {
+            let mut extra: Vec<PathBuf> = rd
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    let regular = fs::symlink_metadata(p)
+                        .map(|m| m.file_type().is_file())
+                        .unwrap_or(false);
+                    let ext = p.extension().and_then(|x| x.to_str());
+                    regular && matches!(ext, Some("list") | Some("sources"))
+                })
+                .collect();
+            extra.sort();
+            files.extend(extra);
+        }
+    }
+
+    let mut out = Vec::new();
+    for p in files {
+        let in_list_d = list_d.is_some_and(|d| p.parent() == Some(d));
+        let is_deb822 = p.extension().and_then(|x| x.to_str()) == Some("sources");
+        if is_deb822 {
+            out.push(RepoEntry {
+                path: p.clone(),
+                line: None,
+                text: String::new(),
+                selected: false,
+            });
+            continue;
+        }
+        if let Ok(txt) = fs::read_to_string(&p) {
+            for parsed in config_parsers::parse_apt_lines(&txt) {
+                if parsed.enabled && matches!(parsed.kind, AptLineKind::Deb | AptLineKind::DebSrc) {
+                    out.push(RepoEntry {
+                        path: p.clone(),
+                        line: Some(parsed.number),
+                        text: parsed.text.to_string(),
+                        selected: false,
+                    });
+                }
+            }
+        }
+        if in_list_d {
+            out.push(RepoEntry {
+                path: p.clone(),
+                line: None,
+                text: String::new(),
+                selected: false,
+            });
+        }
+    }
+    out
+}
+
 /// Valida un percorso prima di passarlo a uno script privilegiato: vieta
 /// symlink e qualsiasi destinazione fuori dalle due posizioni ammesse.
 fn safe_repo_path(p: &Path) -> Option<PathBuf> {
@@ -945,9 +1007,6 @@ impl App {
             unique.dedup();
 
             let mut script = String::from("set -eu\n");
-            // `pipefail` non è supportato da `sh`/dash: il tentativo viene
-            // ignorato senza interrompere lo script sugli shell che non ce l'hanno.
-            script.push_str("set -o pipefail 2>/dev/null || true\n");
             script.push_str("STAMP=$(date +%Y%m%d-%H%M%S)\n");
             script.push_str("BACKUP=/etc/apt/debutility-backups/$STAMP\n");
             script.push_str("mkdir -p \"$BACKUP\"\nchmod 700 \"$BACKUP\"\necho \"Backup: $BACKUP\"\n");
@@ -1002,6 +1061,13 @@ impl App {
                 prog.track_line(line);
             });
 
+            if !ok && util::is_privilege_cancelled(&output) {
+                let msg = crate::admin_cancel_message();
+                ch.send(Msg::Out("repo", output));
+                ch.send(Msg::Log(format!("✘ {msg}")));
+                prog.cancel(msg);
+                return;
+            }
             // Output e elenco vengono aggiornati sempre, anche in caso di errore:
             // l'utente deve poter verificare cosa è cambiato e dove sta il backup.
             ch.send(Msg::RepoEntries(collect_repo_entries()));
@@ -1178,6 +1244,10 @@ ui.add_space(3.0);
                 let script = format!("apt-get -y purge {pk}; update-grub");
                 let job: Job = Box::new(move |ch| {
                     let (ok, out) = util::run_shell(&script, true);
+                    if !ok && util::is_privilege_cancelled(&out) {
+                        ch.send(Msg::Log(format!("✘ {}", crate::admin_cancel_message())));
+                        return;
+                    }
                     let mark = if ok { "✔" } else { "✘" };
                     ch.send(Msg::Log(format!("{mark} {}", util::tail(out.trim(), 3).replace('\n', " | "))));
                     ch.send(Msg::Kernels(read_kernels()));
@@ -1369,7 +1439,14 @@ ui.add_space(3.0);
         self.confirm = Some((text, Self::repo_change_job(selected, disable)));
     }
 
-    pub(crate) fn ui_repo_management(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+pub(crate) fn ui_repo_management(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let prev_selected: std::collections::BTreeSet<(PathBuf, Option<usize>)> = self
+            .repo_entries
+            .iter()
+            .filter(|e| e.selected)
+            .map(|e| (e.path.clone(), e.line))
+            .collect();
+
         ui::card_compact(ui, |ui| {
             ui.label(
                 egui::RichText::new(t("Rimozione e disabilitazione repository"))
@@ -1385,38 +1462,60 @@ ui.add_space(3.0);
             ui.add_space(3.0);
 
             ui.label(egui::RichText::new(t("Righe di repository configurate:")).strong().size(13.5));
-            egui::ScrollArea::vertical().max_height(96.0).show(ui, |ui| {
-                let mut shown = 0;
-                for e in self.repo_entries.iter_mut().filter(|e| e.line.is_some()) {
-                    shown += 1;
-                    let label = format!(
-                        "{}:{} — {}",
-                        e.path.display(),
-                        e.line.unwrap_or(0),
-                        e.text
-                    );
-                    ui.checkbox(&mut e.selected, egui::RichText::new(label).size(12.5));
-                }
-                if shown == 0 {
-                    ui.label(egui::RichText::new(t("Nessuna riga di repository trovata.")).size(12.5).color(ui::text_dim()));
-                }
-            });
+            egui::ScrollArea::vertical()
+                .id_salt("debutility_repo_lines_scroll")
+                .max_height(130.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let mut shown = 0;
+                    for e in self.repo_entries.iter_mut().filter(|e| e.line.is_some()) {
+                        if !e.selected && prev_selected.contains(&(e.path.clone(), e.line)) {
+                            e.selected = true;
+                        }
+                        shown += 1;
+                        let label = format!(
+                            "{}:{} — {}",
+                            e.path.display(),
+                            e.line.unwrap_or(0),
+                            e.text
+                        );
+                        ui.checkbox(&mut e.selected, egui::RichText::new(label).size(12.5));
+                    }
+                    if shown == 0 {
+                        ui.label(
+                            egui::RichText::new(t("Nessuna riga di repository trovata."))
+                                .size(12.5)
+                                .color(ui::text_dim()),
+                        );
+                    }
+                });
 
-            ui.add_space(2.0);
+            ui.add_space(4.0);
             ui.label(egui::RichText::new(t("File sorgente in /etc/apt/sources.list.d/:")).strong().size(13.5));
-            egui::ScrollArea::vertical().max_height(72.0).show(ui, |ui| {
-                let mut shown = 0;
-                for e in self.repo_entries.iter_mut().filter(|e| e.line.is_none()) {
-                    shown += 1;
-                    let label = format!("{}", e.path.display());
-                    ui.checkbox(&mut e.selected, egui::RichText::new(label).size(12.5));
-                }
-                if shown == 0 {
-                    ui.label(egui::RichText::new(t("Nessun file sorgente trovato in /etc/apt/sources.list.d/.")).size(12.5).color(ui::text_dim()));
-                }
-            });
+            egui::ScrollArea::vertical()
+                .id_salt("debutility_repo_files_scroll")
+                .max_height(180.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let mut shown = 0;
+                    for e in self.repo_entries.iter_mut().filter(|e| e.line.is_none()) {
+                        if !e.selected && prev_selected.contains(&(e.path.clone(), e.line)) {
+                            e.selected = true;
+                        }
+                        shown += 1;
+                        let label = format!("{}", e.path.display());
+                        ui.checkbox(&mut e.selected, egui::RichText::new(label).size(12.5));
+                    }
+                    if shown == 0 {
+                        ui.label(
+                            egui::RichText::new(t("Nessun file sorgente trovato in /etc/apt/sources.list.d/."))
+                                .size(12.5)
+                                .color(ui::text_dim()),
+                        );
+                    }
+                });
 
-            ui.add_space(3.0);
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(self.action_enabled(), egui::Button::new(t("🗑 Rimuovi selezionati"))).clicked() {
                     self.repo_action(false);
@@ -1574,6 +1673,10 @@ ui.add_space(3.0);
                 );
                 let job: Job = Box::new(move |ch| {
                     let (ok, out) = util::run_shell(&script, true);
+                    if !ok && util::is_privilege_cancelled(&out) {
+                        ch.send(Msg::Log(format!("✘ {}", crate::admin_cancel_message())));
+                        return;
+                    }
                     let mark = if ok { "✔" } else { "✘" };
                     ch.send(Msg::Log(format!("{mark} Componenti non-free: {}", util::tail(out.trim(), 2).replace('\n', " | "))));
                     let (hw, props) = detect_drivers();
@@ -1592,6 +1695,10 @@ ui.add_space(3.0);
                 let n = sel.len();
                 let job: Job = Box::new(move |ch| {
                     let (ok, out) = util::run_shell(&script, true);
+                    if !ok && util::is_privilege_cancelled(&out) {
+                        ch.send(Msg::Log(format!("✘ {}", crate::admin_cancel_message())));
+                        return;
+                    }
                     let mark = if ok { "✔" } else { "✘" };
                     ch.send(Msg::Log(format!("{mark} Installazione driver: {}", util::tail(out.trim(), 3).replace('\n', " | "))));
                     let (hw, props) = detect_drivers();
@@ -1733,6 +1840,10 @@ pub(crate) fn ui_startup(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
                 let script = cmds.join("; ");
                 let job: Job = Box::new(move |ch| {
                     let (ok, out) = util::run_shell(&script, true);
+                    if !ok && util::is_privilege_cancelled(&out) {
+                        ch.send(Msg::Log(format!("✘ {}", crate::admin_cancel_message())));
+                        return;
+                    }
                     let mark = if ok { "✔" } else { "✘" };
                     ch.send(Msg::Log(format!("{mark} Permessi aggiornati {}", util::tail(out.trim(), 2))));
                     ch.send(Msg::Groups(read_groups()));
@@ -1868,4 +1979,61 @@ mod tests {
         assert!(src.contains("fs::read_to_string(\"/boot/grub/grub.cfg\")"));
         assert!(src.contains("fn fallback_grub_entries()"));
     }
+
+    #[test]
+    fn repository_script_e_posix_e_fa_il_backup_prima_delle_modifiche() {
+        let src = include_str!("pages_admin.rs");
+        let pipefail = ["set -o ", "pipefail"].concat();
+        assert!(
+            !src.contains(&pipefail),
+            "gli script con /bin/sh non possono usare pipefail (dash esce con errore)"
+        );
+        let backup = src
+            .find("cp -p --")
+            .expect("copia di backup nello script");
+        let modify = src
+            .find("if ! awk")
+            .expect("modifica delle sorgenti nello script");
+        assert!(backup < modify, "il backup deve precedere ogni modifica");
+    }
+
+#[test]
+    fn collect_repo_entries_include_file_in_fondo_e_sources_ordinati() {
+        let base = std::env::temp_dir().join(format!(
+            "debutility_repo_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let d = base.join("sources.list.d");
+        fs::create_dir_all(&d).expect("crea dir temporanea");
+        let main = base.join("sources.list");
+        fs::write(&main, "deb http://deb.debian.org/debian trixie main\n").expect("scrive main");
+        fs::write(d.join("vscode.list"), "deb https://example.test/vscode stable main\n").expect("scrive vscode");
+        fs::write(d.join("teamviewer.list"), "deb https://example.test/tv stable main\n").expect("scrive teamviewer");
+        fs::write(d.join("01-alpha.sources"), "Types: deb\n").expect("scrive sources");
+
+        let entries = collect_repo_entries_from(&main, Some(&d));
+        let tail_files: Vec<String> = entries
+            .iter()
+            .filter(|e| e.line.is_none())
+            .map(|e| {
+                e.path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
+
+        assert_eq!(
+            tail_files,
+            vec!["01-alpha.sources", "teamviewer.list", "vscode.list"]
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
 }

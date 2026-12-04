@@ -112,6 +112,12 @@ impl App {
                                     "mkdir -p /etc/wireguard && cp {q_f} /etc/wireguard/{q_stem}.conf && chmod 600 /etc/wireguard/{q_stem}.conf"
                                 );
                                 let (ok, out) = util::run_shell(&script, true);
+                                if !ok && util::is_privilege_cancelled(&out) {
+                                    let msg = crate::admin_cancel_message();
+                                    ch.send(Msg::Log(format!("✘ {msg}")));
+                                    prog.cancel(msg);
+                                    return;
+                                }
                                 ch.send(Msg::Log(if ok {
                                     tf("✔ Configurazione VPN importata: {}", &[&stem])
                                 } else {

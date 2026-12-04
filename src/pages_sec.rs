@@ -4,13 +4,19 @@ use crate::{restore_delete_job, restore_scan_job, ui, util, App, Msg};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Config {
     pub quick_clean: bool,
     pub lang: usize,
     pub dark_mode: bool,
     /// Controllo aggiornamenti GitHub all'avvio della GUI (attivo di default).
     pub check_updates: bool,
+    /// Preferenza del Privacy & Telemetry Guard.
+    pub telemetry_guard_enabled: bool,
+    /// Domini aggiunti manualmente dall'utente al blocco locale.
+    pub custom_blocked_domains: Vec<String>,
+    /// Percorsi personalizzati usati dalle funzioni di pulizia.
+    pub cleaning_paths: Vec<String>,
 }
 
 impl Default for Config {
@@ -20,6 +26,9 @@ impl Default for Config {
             lang: i18n::detect(),
             dark_mode: true,
             check_updates: true,
+            telemetry_guard_enabled: true,
+            custom_blocked_domains: Vec::new(),
+            cleaning_paths: Vec::new(),
         }
     }
 }
@@ -63,7 +72,44 @@ fn path() -> PathBuf {
         } else {
             true
         };
-        Config { quick_clean, lang, dark_mode, check_updates }
+        let telemetry_guard_enabled = if text.contains("telemetry_guard_enabled=") {
+            text.lines().any(|l| l.trim() == "telemetry_guard_enabled=1")
+        } else {
+            true
+        };
+        let custom_blocked_domains =
+            Self::read_list(&text, "custom_blocked_domain=", "custom_blocked_domains=");
+        let cleaning_paths = Self::read_list(&text, "cleaning_path=", "cleaning_paths=");
+        Config {
+            quick_clean,
+            lang,
+            dark_mode,
+            check_updates,
+            telemetry_guard_enabled,
+            custom_blocked_domains,
+            cleaning_paths,
+        }
+    }
+
+    fn read_list(text: &str, repeated: &str, csv: &str) -> Vec<String> {
+        let mut values = Vec::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(value) = line.strip_prefix(repeated) {
+                let value = value.trim();
+                if !value.is_empty() && !values.iter().any(|v| v == value) {
+                    values.push(value.to_string());
+                }
+            } else if let Some(value) = line.strip_prefix(csv) {
+                for value in value.split(',') {
+                    let value = value.trim();
+                    if !value.is_empty() && !values.iter().any(|v| v == value) {
+                        values.push(value.to_string());
+                    }
+                }
+            }
+        }
+        values
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -74,13 +120,21 @@ fn path() -> PathBuf {
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d).map_err(|e| failed(&e))?;
         }
-        std::fs::write(&p, format!(
-                "quick_clean={}\nlang={}\ndark_mode={}\ncheck_updates={}\n",
+        let mut text = format!(
+                "quick_clean={}\nlang={}\ndark_mode={}\ncheck_updates={}\ntelemetry_guard_enabled={}\n",
                 if self.quick_clean { 1 } else { 0 },
                 i18n::code_of(self.lang),
                 if self.dark_mode { 1 } else { 0 },
-                if self.check_updates { 1 } else { 0 }
-            ))
+                if self.check_updates { 1 } else { 0 },
+                if self.telemetry_guard_enabled { 1 } else { 0 }
+            );
+        for domain in &self.custom_blocked_domains {
+            text.push_str(&format!("custom_blocked_domain={domain}\n"));
+        }
+        for path in &self.cleaning_paths {
+            text.push_str(&format!("cleaning_path={path}\n"));
+        }
+        std::fs::write(&p, text)
             .map_err(|e| failed(&e))?;
 
         if let (Ok(uid), Ok(gid)) = (std::env::var("PKEXEC_UID"), std::env::var("PKEXEC_GID")) {
@@ -127,6 +181,178 @@ fn canonical_apt_source(path: &str) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+// ----- Percorsi protetti per backup e file shredder
+
+const CRITICAL_SYSTEM_PATHS: &[&str] = &[
+    "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32", "/lib64", "/libx32",
+    "/media", "/mnt", "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/usr",
+    "/var", "/tmp",
+];
+
+// Sottocartelle di sistema che non devono mai diventare destinazione di un
+// backup o di una cancellazione, anche quando l'app gira come root.
+const PROTECTED_SYSTEM_PREFIXES: &[&str] = &[
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/opt", "/proc",
+    "/root", "/run", "/sbin", "/srv", "/sys", "/usr", "/var/cache", "/var/lib", "/var/log",
+];
+
+fn canonical_or_self(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn is_critical_system_path(path: &Path) -> bool {
+    if path == Path::new("/") {
+        return true;
+    }
+    if CRITICAL_SYSTEM_PATHS
+        .iter()
+        .any(|candidate| path == Path::new(candidate))
+    {
+        return true;
+    }
+    PROTECTED_SYSTEM_PREFIXES
+        .iter()
+        .any(|root| path.starts_with(root))
+}
+
+fn is_home_path(path: &Path, home: &str) -> bool {
+    if home.trim().is_empty() {
+        return false;
+    }
+    let home = Path::new(home.trim());
+    if path == home {
+        return true;
+    }
+    canonical_or_self(path) == canonical_or_self(home)
+}
+
+/// Normalizza un percorso assoluto senza risolvere i symlink.
+fn normalize_absolute_path(raw: &str) -> Option<PathBuf> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::from("/");
+    for component in path.components() {
+        match component {
+            std::path::Component::RootDir | std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            std::path::Component::Normal(part) => out.push(part),
+            std::path::Component::Prefix(_) => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Risolve la destinazione usando come base il primo genitore esistente.
+/// In questo modo `..` e i symlink nei genitori non possono uscire dal percorso
+/// validato, ma resta possibile creare una nuova sottocartella di backup.
+fn resolve_backup_destination(path: &Path) -> Option<PathBuf> {
+    if let Ok(md) = std::fs::symlink_metadata(path) {
+        if md.file_type().is_symlink() || !md.is_dir() {
+            return None;
+        }
+        return std::fs::canonicalize(path).ok();
+    }
+    let existing = path.ancestors().find(|ancestor| ancestor.exists())?;
+    let base = std::fs::canonicalize(existing).ok()?;
+    if !base.is_dir() {
+        return None;
+    }
+    let suffix = path.strip_prefix(existing).ok()?;
+    Some(base.join(suffix))
+}
+
+/// Valida la cartella scelta per il backup repository. Sono rifiutati i
+/// percorsi relativi, i symlink finali e tutte le aree di sistema.
+pub(crate) fn safe_backup_destination(raw: &str) -> Result<PathBuf, String> {
+    let normalized = normalize_absolute_path(raw)
+        .ok_or_else(|| t("Destinazione non valida: indica un percorso assoluto.").to_string())?;
+    let resolved = resolve_backup_destination(&normalized)
+        .ok_or_else(|| t("Destinazione non valida o non scrivibile.").to_string())?;
+    if is_critical_system_path(&resolved) || is_critical_system_path(&normalized) {
+        return Err(tf(
+            "Destinazione non consentita per motivi di sicurezza: {}",
+            &[&resolved.display()],
+        ));
+    }
+    Ok(resolved)
+}
+
+/// Script per il backup di repository e chiavi APT.
+///
+/// Il cambio proprietario è limitato al solo archivio creato da DebUtility:
+/// non viene mai applicato un cambio proprietario ricorsivo alla cartella
+/// scelta dall'utente.
+pub(crate) fn repository_backup_script(raw_dst: &str, user: &str) -> Result<String, String> {
+    let dst = safe_backup_destination(raw_dst)?;
+    let qdst = util::shq(&dst.to_string_lossy());
+    let quser = util::shq(user.trim());
+    let mut script = format!(
+        "set -eu\n\
+         DST={qdst}\n\
+         [ ! -L \"$DST\" ] || {{ echo 'ERROR destinazione symlink' >&2; exit 1; }}\n\
+         mkdir -p -- \"$DST\" || {{ echo 'ERROR creazione destinazione' >&2; exit 1; }}\n\
+         [ -d \"$DST\" ] || {{ echo 'ERROR destinazione non valida' >&2; exit 1; }}\n\
+         tar czf \"$DST/repository.tar.gz\" \
+           $(for p in /etc/apt/sources.list /etc/apt/sources.list.d /etc/apt/trusted.gpg.d /etc/apt/keyrings; do [ -e \"$p\" ] && printf '%s ' \"$p\"; done) \
+           || {{ echo 'ERROR creazione archivio' >&2; exit 1; }}\n"
+    );
+    if !user.trim().is_empty() {
+        script.push_str(&format!(
+            "chown -- {quser} \"$DST/repository.tar.gz\" || {{ echo 'ERROR cambio proprietario archivio' >&2; exit 1; }}\n"
+        ));
+    }
+    script.push_str("echo 'Backup repository creato'\n");
+    Ok(script)
+}
+
+/// Un percorso è accettabile per il file shredder solo se esiste, è assoluto,
+/// non è un symlink e non coincide con la home o con un'area critica di sistema.
+pub(crate) fn shred_path_is_safe(raw: &str, home: &str) -> bool {
+    let raw = raw.trim();
+    let path = Path::new(raw);
+    if raw.len() <= 1 || !path.is_absolute() {
+        return false;
+    }
+    let md = match std::fs::symlink_metadata(path) {
+        Ok(md) if !md.file_type().is_symlink() => md,
+        _ => return false,
+    };
+    if !md.is_file() && !md.is_dir() {
+        return false;
+    }
+    let resolved = canonical_or_self(path);
+    if resolved == Path::new("/")
+        || is_critical_system_path(&resolved)
+        || is_critical_system_path(path)
+    {
+        return false;
+    }
+    !is_home_path(&resolved, home)
+}
+
+/// Mostra sempre l'elenco completo dei percorsi nella conferma del shredder.
+pub(crate) fn shred_confirmation_text(paths: &[String]) -> String {
+    let list = paths
+        .iter()
+        .map(|path| format!("• {path}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    tf(
+        "Distruggere DEFINITIVAMENTE {} elementi? Non sarà possibile recuperarli.\n\nPercorsi selezionati:\n{}",
+        &[&paths.len(), &list],
+    )
 }
 
 impl App {
@@ -217,7 +443,6 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
             &mut self.sub,
             &[t("File e cartelle"), t("Pacchetti di sistema"), t("Punti di ripristino")],
         );
-        let user = util::shq(&util::username());
         let dst = util::shq(self.backup_dst.trim());
         match self.sub {
             0 => {
@@ -252,6 +477,11 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
                     ui.label(t("Cartella dei backup:"));
                     ui.add(egui::TextEdit::singleline(&mut self.backup_dst).desired_width(ui::fit_width(ui, 420.0, 160.0)));
                 });
+                let repo_script =
+                    repository_backup_script(self.backup_dst.trim(), &util::username());
+                if let Err(error) = &repo_script {
+                    ui.colored_label(ui::semantic_text(ui::WARN), error.as_str());
+                }
                 ui.horizontal_wrapped(|ui| {
                     self.run_btn(
                         ui, ctx, t("Salva elenco pacchetti"), "backup",
@@ -263,11 +493,13 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
                         &format!("xargs -a {dst}/manuali.list apt-get -y install"),
                         true, Some(t("Reinstallare i pacchetti dell'elenco salvato?")),
                     );
-                    self.run_btn(
-                        ui, ctx, t("Backup repository"), "backup",
-                        &format!("mkdir -p {dst} && tar czf {dst}/repository.tar.gz $(for p in /etc/apt/sources.list /etc/apt/sources.list.d /etc/apt/trusted.gpg.d /etc/apt/keyrings; do [ -e \"$p\" ] && printf '%s ' \"$p\"; done) && chown -R {user} {dst} && echo 'Backup repository creato'"),
-                        true, None,
-                    );
+                    if let Ok(script) = &repo_script {
+                        self.run_btn(
+                            ui, ctx, t("Backup repository"), "backup",
+                            script,
+                            true, None,
+                        );
+                    }
                     self.run_btn(
                         ui, ctx, t("Ripristina repository"), "backup",
                         &format!("set -e; A={dst}/repository.tar.gz; [ -f \"$A\" ] || {{ echo 'Archivio non trovato' >&2; exit 1; }}; BAD=$(tar tzf \"$A\" | grep -v -E '^etc/apt/(sources\\.list$|sources\\.list\\.d/|trusted\\.gpg\\.d/|keyrings/)' || true); [ -z \"$BAD\" ] || {{ echo \"Archivio non valido: $BAD\" >&2; exit 1; }}; tar xzf \"$A\" -C / && apt-get update"),
@@ -479,29 +711,9 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let home = util::home();
         let paths: Vec<String> =
             self.shred_path.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
-        let bad = paths.iter().find(|p| {
-            let path = Path::new(p.as_str());
-            // `shred` segue i symlink: non accettarli come destinazione.
-            let md = match std::fs::symlink_metadata(path) {
-                Ok(md) if !md.file_type().is_symlink() => md,
-                _ => return true,
-            };
-            if !md.is_file() && !md.is_dir() {
-                return true;
-            }
-            // Confronta i percorsi risolti: un link interno in un genitore
-            // punta comunque a una destinazione diversa da quella protetta.
-            let canon = path.canonicalize().ok();
-            let home_canon = Path::new(&home).canonicalize().ok();
-            let protected = match (&canon, &home_canon) {
-                (Some(c), Some(h)) => c == h || c == Path::new("/"),
-                (Some(c), None) => c == Path::new("/"),
-                (None, _) => p.as_str() == home.as_str(),
-            };
-            !(p.starts_with('/') && p.len() > 1 && !protected)
-        });
+        let bad = paths.iter().find(|path| !shred_path_is_safe(path, &home));
         if let Some(b) = bad {
-            ui.colored_label(ui::semantic_text(ui::WARN), t("Indica un percorso assoluto esistente (la radice e la cartella home sono protette)."));
+            ui.colored_label(ui::semantic_text(ui::WARN), t("Indica un percorso assoluto esistente: la radice, la cartella home e le aree critiche di sistema sono protette anche in modalità amministratore."));
             ui.label(egui::RichText::new(b.as_str()).color(ui::text_dim()));
         }
         let safe = !paths.is_empty() && bad.is_none();
@@ -513,7 +725,7 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.add_space(2.0);
         if ui.add_enabled(safe && self.action_enabled(), egui::Button::new(t("🗑 Distruggi"))).clicked() {
             let job = crate::cmd_job("shred", script, false);
-            let msg = tf("Distruggere DEFINITIVAMENTE {} elementi? Non sarà possibile recuperarli.", &[&paths.len()]);
+            let msg = shred_confirmation_text(&paths);
             self.confirm = Some((msg, job));
         }
         ui.label(
@@ -524,7 +736,7 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
     }
 
     // ----- Impostazioni
-    pub(crate) fn ui_settings(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
+    pub(crate) fn ui_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui::title(ui, t("Impostazioni"));
         ui.heading(t("Lingua"));
         let mut lang = self.cfg.lang;
@@ -624,22 +836,24 @@ ui.add_space(4.0);
                 let out = std::process::Command::new("zenity")
                     .args(["--file-selection", "--save", "--confirm-overwrite", "--filename=debutility-profile.toml"])
                     .output();
-                if let Ok(res) = out {
-                    if res.status.success() {
+                match out {
+                    Ok(res) if res.status.success() => {
                         let path_str = String::from_utf8_lossy(&res.stdout).trim().to_string();
-                        if !path_str.is_empty() {
-                            let profile = crate::profile::UserProfile {
-                                version: 1,
-                                custom_blocked_domains: vec![],
-                                cleaning_paths: vec![],
-                                telemetry_guard_enabled: self.cfg.dark_mode,
-                            };
+                        if path_str.is_empty() {
+                            self.log.push_str("✘ Esportazione annullata: nessun file selezionato.\n");
+                        } else {
+                            let profile = crate::profile::UserProfile::from_config(&self.cfg);
                             match crate::profile::export_profile_to_file(&profile, std::path::Path::new(&path_str)) {
-                                Ok(_) => self.log.push_str(&format!("✔ Profilo esportato in: {path_str}\n")),
+                                Ok(()) => self.log.push_str(&format!("✔ Profilo esportato in: {path_str}\n")),
                                 Err(e) => self.log.push_str(&format!("✘ Errore esportazione: {e}\n")),
                             }
                         }
                     }
+                    Ok(res) => self.log.push_str(&format!(
+                        "✘ Esportazione annullata (zenity: {}).\n",
+                        res.status
+                    )),
+                    Err(e) => self.log.push_str(&format!("✘ Errore apertura finestra di salvataggio: {e}\n")),
                 }
             }
 
@@ -647,18 +861,52 @@ ui.add_space(4.0);
                 let out = std::process::Command::new("zenity")
                     .args(["--file-selection"])
                     .output();
-                if let Ok(res) = out {
-                    if res.status.success() {
+                match out {
+                    Ok(res) if res.status.success() => {
                         let path_str = String::from_utf8_lossy(&res.stdout).trim().to_string();
-                        if !path_str.is_empty() {
+                        if path_str.is_empty() {
+                            self.log.push_str("✘ Importazione annullata: nessun file selezionato.\n");
+                        } else {
                             match crate::profile::import_profile_from_file(std::path::Path::new(&path_str)) {
-                                Ok(_profile) => {
-                                    self.log.push_str(&format!("✔ Profilo importato da: {path_str}\n"));
+                                Ok(profile) => {
+                                    // Applica e salva su una copia: se un campo o il
+                                    // salvataggio falliscono, la configurazione in uso
+                                    // resta quella precedente e non si mostra un falso OK.
+                                    let mut next = self.cfg.clone();
+                                    match crate::profile::apply_profile_to_config(&profile, &mut next) {
+                                        Ok(()) => match next.save() {
+                                            Ok(()) => {
+                                                // Rilegge dal disco: si mostra il
+                                                // successo solo se tutte le
+                                                // preferenze sono state davvero
+                                                // salvate.
+                                                if Config::load() == next {
+                                                    self.cfg = next;
+                                                    i18n::set_lang(self.cfg.lang);
+                                                    ui::apply_theme(ctx, self.cfg.dark_mode);
+                                                    self.log.push_str(&format!("✔ Profilo importato da: {path_str}\n"));
+                                                } else {
+                                                    self.log.push_str(
+                                                        "✘ Verifica importazione fallita: il profilo salvato non corrisponde a quello richiesto.\n",
+                                                    );
+                                                }
+                                            }
+                                            Err(e) => self.log.push_str(&format!(
+                                                "✘ Errore salvataggio profilo importato: {e}\n"
+                                            )),
+                                        },
+                                        Err(e) => self.log.push_str(&format!("✘ Errore importazione: {e}\n")),
+                                    }
                                 }
                                 Err(e) => self.log.push_str(&format!("✘ Errore importazione: {e}\n")),
                             }
                         }
                     }
+                    Ok(res) => self.log.push_str(&format!(
+                        "✘ Importazione annullata (zenity: {}).\n",
+                        res.status
+                    )),
+                    Err(e) => self.log.push_str(&format!("✘ Errore apertura finestra di selezione: {e}\n")),
                 }
             }
         });
@@ -1511,5 +1759,101 @@ pub fn ui_gpg_keys(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         });
 
         self.show_out(ui, "apt_sources_audit", 200.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{EnvGuard, TempDir};
+
+    #[test]
+    fn configurazione_salva_e_rilegge_tutte_le_preferenze_del_profilo() {
+        let tmp = TempDir::new("config-roundtrip");
+        let mut guard = EnvGuard::new(&["HOME", "PKEXEC_UID", "SUDO_USER"]);
+        guard.set("HOME", tmp.path.to_str().unwrap());
+        guard.remove("PKEXEC_UID");
+        guard.remove("SUDO_USER");
+
+        let mut cfg = Config::default();
+        cfg.lang = if i18n::LANGS.len() > 1 { 1 } else { 0 };
+        cfg.quick_clean = true;
+        cfg.dark_mode = false;
+        cfg.check_updates = false;
+        cfg.telemetry_guard_enabled = false;
+        cfg.custom_blocked_domains = vec!["telemetry.example".into(), "ads.example".into()];
+        cfg.cleaning_paths = vec!["/var/tmp/debutility-test".into()];
+
+        cfg.save().expect("salvataggio configurazione");
+        assert_eq!(Config::load(), cfg);
+    }
+
+    #[test]
+    fn backup_repository_rifiuta_i_percorsi_di_sistema() {
+        for path in ["/", "/etc", "/usr", "/boot", "/home", "/root", "/proc", "/var/lib"] {
+            assert!(
+                safe_backup_destination(path).is_err(),
+                "destinazione di sistema non bloccata: {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn backup_repository_limita_il_chown_all_archivio_creato() {
+        let tmp = TempDir::new("backup-repository");
+        let dest = tmp.join("backup");
+        let script = repository_backup_script(
+            dest.to_string_lossy().as_ref(),
+            "utente",
+        )
+        .expect("destinazione utente valida");
+        assert!(script.starts_with("set -eu\n"));
+        assert!(
+            !script.contains(&["set -o ", "pipefail"].concat()),
+            "lo script passa da /bin/sh: pipefail non è portabile"
+        );
+        assert!(
+            !script.contains(&["chown ", "-R"].concat()),
+            "mai ricorsivo sulla cartella utente"
+        );
+        assert!(script.contains("chown -- 'utente' \"$DST/repository.tar.gz\""));
+        assert!(
+            script.find("tar czf").unwrap() < script.find("chown --").unwrap(),
+            "il cambio proprietario riguarda solo l'archivio appena creato"
+        );
+    }
+
+    #[test]
+    fn shredder_blocca_aree_critiche_anche_da_root() {
+        for path in ["/", "/etc", "/usr", "/boot", "/home", "/root", "/proc", "/sys"] {
+            assert!(
+                is_critical_system_path(Path::new(path)),
+                "percorso critico non protetto: {path}"
+            );
+        }
+        let tmp = TempDir::new("shred-home");
+        let home = tmp.path.to_string_lossy().to_string();
+        assert!(!shred_path_is_safe("/", &home));
+        assert!(!shred_path_is_safe("/etc", &home));
+        assert!(!shred_path_is_safe(&home, &home), "la home esatta è protetta");
+        let file = tmp.join("documento.txt");
+        std::fs::write(&file, "test").expect("file di test");
+        assert!(
+            shred_path_is_safe(file.to_string_lossy().as_ref(), &home),
+            "un file normale fuori dalle aree protette resta cancellabile"
+        );
+    }
+
+    #[test]
+    fn conferma_shredder_elenca_i_percorsi_completi() {
+        let paths = vec![
+            "/tmp/primo-file.txt".to_string(),
+            "/tmp/seconda-cartella".to_string(),
+        ];
+        let text = shred_confirmation_text(&paths);
+        assert!(text.contains("2"));
+        for path in &paths {
+            assert!(text.contains(path), "percorso assente dalla conferma: {path}");
+        }
     }
 }
