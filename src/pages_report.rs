@@ -110,8 +110,38 @@ pub fn generate_html_report(opts: &ReportOptions, output_path: &str) -> Result<S
     }
 
     if opts.logs {
-        let journal = run_cmd("journalctl", &["-p", "3", "-xb", "-n", "60", "--no-pager"]);
-        let dmesg_err = run_cmd("journalctl", &["-k", "-p", "3", "-n", "30", "--no-pager"]);
+        let source = crate::systemd::system_log_source(false);
+        let system_label = t(crate::systemd::log_errors_heading(&source)).to_string();
+        let (journal, dmesg_err): (String, String) =
+            match source {
+                crate::systemd::LogSource::Journal => (
+                    run_cmd("journalctl", &["-p", "3", "-xb", "-n", "60", "--no-pager"]),
+                    run_cmd("journalctl", &["-k", "-p", "3", "-n", "30", "--no-pager"]),
+                ),
+                crate::systemd::LogSource::File(path) => {
+                    let log_path = path.display().to_string();
+                    let journal = run_cmd("tail", &["-n", "100", &log_path]);
+                    let kernel = if crate::systemd::has_dmesg() {
+                        run_cmd("dmesg", &["-T", "--level=err"])
+                    } else {
+                        t("dmesg non disponibile: i messaggi del kernel non possono essere letti.")
+                            .to_string()
+                    };
+                    (journal, kernel)
+                }
+                crate::systemd::LogSource::Dmesg => (
+                    t("journalctl non disponibile: uso dmesg per mostrare i messaggi del kernel.")
+                        .to_string(),
+                    run_cmd("dmesg", &["-T", "--level=err"]),
+                ),
+                crate::systemd::LogSource::None => {
+                    let msg = t(
+                        "Nessun log di sistema disponibile: journalctl non è installato, i file di log in /var/log non sono leggibili e dmesg non è disponibile.",
+                    )
+                    .to_string();
+                    (msg.clone(), msg)
+                }
+            };
         body.push_str(&format!(
             r#"<section>
                 <h2>{title}</h2>
@@ -119,7 +149,7 @@ pub fn generate_html_report(opts: &ReportOptions, output_path: &str) -> Result<S
                 <h3>{kernel}</h3><pre>{dmesg_err}</pre>
             </section>"#,
             title = t("4. Log di Errore Recenti (Avvio Corrente)"),
-            system = t("Errori di Sistema (journalctl -p err)"),
+            system = system_label,
             journal = escape_html(&journal),
             kernel = t("Errori del Kernel"),
             dmesg_err = escape_html(&dmesg_err),

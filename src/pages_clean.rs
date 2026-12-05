@@ -901,7 +901,7 @@ fn orphan_configs_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         });
         let name = self.svc_name.trim().to_string();
         let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "@._-".contains(c));
-        let q = util::shq(&name);
+        let _q = util::shq(&name);
         let state = self.out.get("svc").and_then(|o| {
             o.lines()
                 .map(|l| l.trim())
@@ -917,17 +917,17 @@ fn orphan_configs_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
             ui.horizontal_wrapped(|ui| {
                 self.run_btn(
                     ui, ctx, t("Verifica stato"), "svc",
-                    &format!("systemctl is-active {q}; echo; systemctl status {q} --no-pager -l 2>&1 | head -15"),
+                    &crate::systemd::service_state_script(&name),
                     false, None,
                 );
                 self.run_btn(
                     ui, ctx, t("Avvia servizio"), "svc",
-                    &format!("systemctl start {q}; systemctl is-active {q}"),
+                    &crate::systemd::service_action_verify_script(&name, "start"),
                     true, None,
                 );
                 self.run_btn(
                     ui, ctx, t("Arresta servizio"), "svc",
-                    &format!("systemctl stop {q}; systemctl is-active {q}"),
+                    &crate::systemd::service_action_verify_script(&name, "stop"),
                     true,
                     Some(t("Arrestare questo servizio? Se è un servizio critico potresti perdere la connessione a Internet.")),
                 );
@@ -997,11 +997,44 @@ fn orphan_configs_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
 
     // ------------------------------------------------------------ Log di sistema
     fn syslog_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.label(
-            egui::RichText::new(t("Mostra gli ultimi eventi e messaggi di sistema registrati da journalctl. Utile per diagnosticare eventuali problemi."))
-                .size(17.0),
-        );
+        let source = crate::systemd::system_log_source(self.log_root);
+        if source != crate::systemd::LogSource::None {
+            ui.label(
+                egui::RichText::new(t(crate::systemd::log_section_intro(&source))).size(17.0),
+            );
+        }
         ui.checkbox(&mut self.log_root, t("Usa i privilegi di amministratore (mostra tutti i messaggi)"));
+        match &source {
+            crate::systemd::LogSource::Journal => {}
+            crate::systemd::LogSource::File(path) => {
+                ui.label(
+                    egui::RichText::new(tf(
+                        "journalctl non disponibile: uso i log di sistema da {}.",
+                        &[&path.display().to_string()],
+                    ))
+                    .color(ui::text_dim()),
+                );
+            }
+            crate::systemd::LogSource::Dmesg => {
+                ui.label(
+                    egui::RichText::new(t(
+                        "journalctl non disponibile: uso dmesg per mostrare i messaggi del kernel.",
+                    ))
+                    .color(ui::text_dim()),
+                );
+            }
+            crate::systemd::LogSource::None => {
+                ui::card_tinted(ui, ui::WARN, |ui| {
+                    ui.label(
+                        egui::RichText::new(t(
+                            "Nessun log di sistema disponibile: journalctl non è installato, i file di log in /var/log non sono leggibili e dmesg non è disponibile.",
+                        ))
+                        .color(ui::text_dim()),
+                    );
+                });
+                return;
+            }
+        }
         ui.horizontal(|ui| {
             ui.label(t("Filtro testo:"));
             ui.text_edit_singleline(&mut self.log_filter);
@@ -1009,12 +1042,35 @@ fn orphan_configs_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let filter = self.log_filter.trim().to_string();
         let tail = if filter.is_empty() { String::new() } else { format!(" | grep -i -- {}", util::shq(&filter)) };
         let root = self.log_root;
-        let cmds: [(&'static str, String); 4] = [
-            ("Ultimi 100 eventi", format!("journalctl -n 100 --no-pager 2>&1{tail}")),
-            ("Solo errori", format!("journalctl -p err -b --no-pager 2>&1 | tail -n 150{tail}")),
-            ("Avvio corrente", format!("journalctl -b --no-pager 2>&1 | tail -n 200{tail}")),
-            ("Messaggi del kernel", format!("journalctl -k -n 150 --no-pager 2>&1{tail}")),
-        ];
+        let cmds: [(&'static str, String); 4] = match &source {
+            crate::systemd::LogSource::Journal => [
+                ("Ultimi 100 eventi", format!("journalctl -n 100 --no-pager 2>&1{tail}")),
+                ("Solo errori", format!("journalctl -p err -b --no-pager 2>&1 | tail -n 150{tail}")),
+                ("Avvio corrente", format!("journalctl -b --no-pager 2>&1 | tail -n 200{tail}")),
+                ("Messaggi del kernel", format!("journalctl -k -n 150 --no-pager 2>&1{tail}")),
+            ],
+            crate::systemd::LogSource::File(path) => {
+                let log = util::shq(&path.display().to_string());
+                let kernel = if crate::systemd::has_dmesg() {
+                    format!("dmesg -T --level=err,warn 2>&1 | tail -n 150{tail}")
+                } else {
+                    format!("grep -iE 'kernel|ACPI|drm' {log} 2>&1 | tail -n 150{tail}")
+                };
+                [
+                    ("Ultimi 100 eventi", format!("tail -n 100 {log} 2>&1{tail}")),
+                    ("Solo errori", format!("grep -iE 'error|fail|critical|fatal' {log} 2>&1 | tail -n 150{tail}")),
+                    ("Avvio corrente", format!("tail -n 200 {log} 2>&1{tail}")),
+                    ("Messaggi del kernel", kernel),
+                ]
+            }
+            crate::systemd::LogSource::Dmesg => [
+                ("Ultimi 100 eventi", format!("dmesg -T 2>&1 | tail -n 100{tail}")),
+                ("Solo errori", format!("dmesg -T --level=err,warn 2>&1 | tail -n 150{tail}")),
+                ("Avvio corrente", format!("dmesg -T 2>&1 | tail -n 200{tail}")),
+                ("Messaggi del kernel", format!("dmesg -T --level=err,warn 2>&1 | tail -n 150{tail}")),
+            ],
+            crate::systemd::LogSource::None => return,
+        };
         ui.horizontal_wrapped(|ui| {
             for (label, script) in &cmds {
                 self.run_btn(ui, ctx, t(*label), "syslog", script, root, None);

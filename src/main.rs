@@ -5,6 +5,7 @@ mod health;
 mod pages_mounts;
 mod i18n;
 mod fonts;
+mod systemd;
 mod profile;
 mod telemetry;
 mod info;

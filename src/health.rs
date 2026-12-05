@@ -70,8 +70,8 @@ pub fn run_checks() -> Vec<Check> {
         ));
     }
 
-    // 4. Servizi systemd falliti
-    if cmd_exists("systemctl") {
+    // 4. Servizi systemd falliti (o stato SysV/OpenRC senza systemd)
+    if crate::systemd::has_systemd() {
         let (_, o) = run_shell("systemctl --failed --no-legend --plain 2>/dev/null", false);
         if o.trim().is_empty() {
             v.push(mk("Servizi systemd", Status::Ok, "Nessun servizio in errore", None));
@@ -81,6 +81,21 @@ pub fn run_checks() -> Vec<Check> {
                 Status::Problem,
                 o.trim(),
                 Some("systemctl --failed --no-legend --plain | awk '{print $1}' | xargs -r systemctl restart; systemctl reset-failed"),
+            ));
+        }
+    } else if cmd_exists("service") {
+        let (_, o) = run_shell("service --status-all 2>/dev/null", false);
+        let services = crate::systemd::parse_service_status_all(&o);
+        if !services.is_empty() {
+            let running = services.iter().filter(|s| s.running).count();
+            v.push(mk(
+                "Servizi di sistema",
+                Status::Ok,
+                tf(
+                    "SysV/OpenRC: {} servizi attivi su {}",
+                    &[&running, &services.len()],
+                ),
+                None,
             ));
         }
     }
@@ -103,7 +118,7 @@ pub fn run_checks() -> Vec<Check> {
     }
 
     // 6. Sincronizzazione orologio
-    if cmd_exists("timedatectl") {
+    if crate::systemd::has_timedatectl() {
         let (_, o) = run_shell("timedatectl show -p NTPSynchronized --value 2>/dev/null", false);
         match o.trim() {
             "yes" => v.push(mk("Orologio di sistema", Status::Ok, "Sincronizzato via NTP", None)),
@@ -115,6 +130,13 @@ pub fn run_checks() -> Vec<Check> {
             )),
             _ => {}
         }
+    } else {
+        v.push(mk(
+            "Orologio di sistema",
+            Status::Ok,
+            "timedatectl non disponibile: stato della sincronizzazione NTP non verificabile",
+            None,
+        ));
     }
 
     // 7. Pacchetti bloccati (hold)

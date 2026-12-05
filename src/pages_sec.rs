@@ -656,6 +656,7 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
 
     // ----- Log debug
     pub(crate) fn ui_log(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let source = crate::systemd::system_log_source(true);
         ui::title(ui, t("Log debug"));
         ui.horizontal(|ui| {
             if ui.button(if self.log_pause { t("▶ Riprendi") } else { t("⏸ Pausa") }).clicked() {
@@ -668,23 +669,65 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
                 self.log.clear();
                 self.log_frozen.clear();
             }
-            self.run_btn(ui, ctx, t("Errori di sistema (journal)"), "journal",
-                "journalctl -p err -b --no-pager | tail -n 100", true, None);
         });
+        match &source {
+            crate::systemd::LogSource::Journal => {
+                self.run_btn(ui, ctx, t(crate::systemd::log_errors_heading(&source)), "journal",
+                    "journalctl -p err -b --no-pager | tail -n 100", true, None);
+            }
+            crate::systemd::LogSource::File(path) => {
+                let log = util::shq(&path.display().to_string());
+                let script = format!(
+                    "grep -iE 'error|fail|critical|fatal' {log} 2>&1 | tail -n 100"
+                );
+                self.run_btn(ui, ctx, t(crate::systemd::log_errors_heading(&source)), "journal", &script, true, None);
+                ui.label(
+                    egui::RichText::new(tf(
+                        "journalctl non disponibile: uso i log di sistema da {}.",
+                        &[&path.display().to_string()],
+                    ))
+                    .color(ui::text_dim()),
+                );
+            }
+            crate::systemd::LogSource::Dmesg => {
+                self.run_btn(ui, ctx, t(crate::systemd::log_errors_heading(&source)), "journal",
+                    "dmesg -T --level=err,warn 2>&1 | tail -n 100", true, None);
+                ui.label(
+                    egui::RichText::new(t(
+                        "journalctl non disponibile: uso dmesg per mostrare i messaggi del kernel.",
+                    ))
+                    .color(ui::text_dim()),
+                );
+            }
+            crate::systemd::LogSource::None => {
+                ui::card_tinted(ui, ui::WARN, |ui| {
+                    ui.label(
+                        egui::RichText::new(t(
+                            "Nessun log di sistema disponibile: journalctl non è installato, i file di log in /var/log non sono leggibili e dmesg non è disponibile.",
+                        ))
+                        .color(ui::text_dim()),
+                    );
+                });
+            }
+        }
         ui.label(t("Operazioni di DebUtility:"));
         ui.add_space(3.0);
-        ui.horizontal(|ui| {
-            ui.label(t("Dimensione massima log journald:"));
-            ui.add(egui::Slider::new(&mut self.journal_max_mb, 50..=2000).suffix(" MB"));
-            let script = format!("journalctl --vacuum-size={}M", self.journal_max_mb);
-            self.run_btn(ui, ctx, t("🧹 Riduci log journald"), "journal", &script, true, None);
-        });
+        if crate::systemd::has_journalctl() {
+            ui.horizontal(|ui| {
+                ui.label(t("Dimensione massima log journald:"));
+                ui.add(egui::Slider::new(&mut self.journal_max_mb, 50..=2000).suffix(" MB"));
+                let script = format!("journalctl --vacuum-size={}M", self.journal_max_mb);
+                self.run_btn(ui, ctx, t("🧹 Riduci log journald"), "journal", &script, true, None);
+            });
+        }
         ui.add_space(2.0);
         let txt = if self.log_pause { &self.log_frozen } else { &self.log };
         ui::output_box(ui, txt, 300.0);
-        ui.label(t("Errori del journal:"));
-        self.show_out(ui, "journal", 260.0);
-        self.solutions_ui(ui, ctx, "journal", true);
+        if source != crate::systemd::LogSource::None {
+            ui.label(t(crate::systemd::log_errors_title(&source)));
+            self.show_out(ui, "journal", 260.0);
+            self.solutions_ui(ui, ctx, "journal", true);
+        }
     }
 
     // ----- File shredder

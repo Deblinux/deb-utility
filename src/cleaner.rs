@@ -48,7 +48,7 @@ const BROWSER_DATA_CMD: &str = "rm -f \
 
 pub fn items() -> Vec<CleanItem> {
     let mk = |kind, name, desc, selected| CleanItem { kind, name, desc, selected, size: None };
-    vec![
+    let mut list = vec![
         mk(Kind::Temp, "File temporanei", "File in /tmp e /var/tmp non modificati da più di 2 giorni (richiede password)", true),
         mk(Kind::AptCache, "Cache pacchetti APT", "Rimuove i .deb scaricati e non più necessari (richiede password)", true),
         mk(Kind::Autoremove, "Pacchetti orfani", "apt autoremove --purge: dipendenze non più usate (richiede password)", true),
@@ -64,7 +64,13 @@ pub fn items() -> Vec<CleanItem> {
         mk(Kind::TelegramCache, "Cache Telegram", "File temporanei e cache multimediali di Telegram Desktop", false),
         mk(Kind::SteamCache, "Cache Steam", "File di cache e depot temporanei di Steam", false),
         mk(Kind::SlackCache, "Cache Slack", "File temporanei e cache accumulati da Slack", false),
-    ]
+    ];
+    // Senza journald il comando `journalctl --vacuum-time` fallirebbe: la voce
+    // non viene mostrata e la pulizia dei log resta disponibile in /var/log.
+    if !crate::systemd::has_journalctl() {
+        list.retain(|item| item.kind != Kind::Journal);
+    }
+    list
 }
 
 pub fn dir_size(p: &Path) -> u64 {

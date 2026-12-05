@@ -1,5 +1,6 @@
 use crate::i18n::{t, tf};
-use crate::{ui, util, App, Msg, ServiceSortKey};
+use crate::systemd;
+use crate::{ui, App, Msg, ServiceSortKey};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use std::process::Command;
@@ -15,8 +16,26 @@ pub struct SystemdService {
 }
 
 pub fn read_services() -> Vec<SystemdService> {
+    if systemd::has_systemd() {
+        read_systemd_services()
+    } else {
+        systemd::read_legacy_services()
+            .into_iter()
+            .map(|service| SystemdService {
+                name: service.name,
+                load_state: "loaded".to_string(),
+                active_state: if service.running { "active" } else { "inactive" }.to_string(),
+                sub_state: if service.running { "running" } else { "stopped" }.to_string(),
+                description: t("Servizio SysV/OpenRC").to_string(),
+                is_masked: false,
+            })
+            .collect()
+    }
+}
+
+fn read_systemd_services() -> Vec<SystemdService> {
     let mut list = Vec::new();
-    
+
     // 1. Legge i servizi standard (attivi, inattivi, ecc.)
     let out = Command::new("systemctl")
         .args(["list-units", "--type=service", "--all", "--no-legend", "--no-pager"])
@@ -80,10 +99,22 @@ pub fn read_services() -> Vec<SystemdService> {
 impl App {
     pub(crate) fn ui_services(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let can_act = self.action_enabled();
-        ui::title(ui, t("Gestore Servizi Systemd"));
+        let systemd_backend = systemd::has_systemd();
+        ui::title(
+            ui,
+            if systemd_backend {
+                t("Gestore Servizi Systemd")
+            } else {
+                t("Gestore Servizi SysV/OpenRC")
+            },
+        );
         ui::hint(
             ui,
-            t("Visualizza, avvia, arresta o sblocca i servizi di sistema (inclusi quelli mascherati)."),
+            if systemd_backend {
+                t("Visualizza, avvia, arresta o sblocca i servizi di sistema (inclusi quelli mascherati).")
+            } else {
+                t("Visualizza, avvia, arresta o riavvia i servizi di sistema SysV/OpenRC.")
+            },
         );
 
         ui.add_space(3.0);
@@ -220,7 +251,7 @@ impl App {
                     row.col(|ui| {
                         if svc.is_masked {
                             if ui.add_enabled(can_act, egui::Button::new(t("Smaschera e Attiva")).small()).clicked() {
-                                let script = format!("systemctl unmask {} && systemctl enable --now {}", util::shq(&name), util::shq(&name));
+                                let script = systemd::unblock_service_script(&name);
                                 action_cmd = Some(("services".into(), script, true));
                             }
                         } else {
@@ -228,12 +259,12 @@ impl App {
                             let lbl = if is_active { t("Ferma") } else { t("Avvia") };
                             if ui.add_enabled(can_act, egui::Button::new(lbl).small()).clicked() {
                                 let action = if is_active { "stop" } else { "start" };
-                                let script = format!("systemctl {} {}", action, util::shq(&name));
+                                let script = systemd::service_action_script(&name, action);
                                 action_cmd = Some(("services".into(), script, true));
                             }
                         }
                         if ui.add_enabled(can_act, egui::Button::new(t("Log")).small()).clicked() {
-                            let script = format!("journalctl -u {} -n 50 --no-pager", util::shq(&name));
+                            let script = systemd::service_log_script(&name);
                             action_cmd = Some(("services".into(), script, false));
                         }
                     });
@@ -262,8 +293,7 @@ impl App {
                 .cloned()
                 .collect();
             if !targets.is_empty() {
-                let args = targets.iter().map(|s| util::shq(s)).collect::<Vec<_>>().join(" ");
-                let script = format!("systemctl {action} {args}");
+                let script = systemd::service_bulk_action_script(systemd_backend, action, &targets);
                 let job = crate::cmd_job("services", script, true);
                 self.spawn(ctx, job);
                 self.svc_selected.retain(|n| !targets.contains(n));

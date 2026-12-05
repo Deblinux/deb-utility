@@ -1196,19 +1196,23 @@ ui.add_space(3.0);
                 true,
                 Some(t("Eliminare definitivamente i file di configurazione residui (.dpkg-old, .dpkg-dist, .ucf-dist) e purgare i pacchetti in stato rc?")),
             );
-            self.run_btn(
-                ui, ctx, t("Mostra servizi falliti"), "fixer",
-                "systemctl --failed --no-pager --plain || true",
-                false, None,
-            );
-            self.run_btn_snapshot(
-                ui, ctx, t("Riavvia servizi falliti"), "fixer",
-                "UNITS=$(systemctl --failed --no-legend --plain | awk '{print $1}'); \
-                 if [ -z \"$UNITS\" ]; then echo 'Nessuna unità systemd in stato failed.'; \
-                 else echo \"Riavvio unità: $UNITS\"; systemctl restart $UNITS; systemctl --failed --no-pager --plain || true; fi",
-                true,
-                Some(t("Riavviare tutte le unità systemd attualmente in stato failed?")),
-            );
+            if crate::systemd::has_systemd() {
+                self.run_btn(
+                    ui, ctx, t("Mostra servizi falliti"), "fixer",
+                    "systemctl --failed --no-pager --plain || true",
+                    false, None,
+                );
+                self.run_btn_snapshot(
+                    ui, ctx, t("Riavvia servizi falliti"), "fixer",
+                    "UNITS=$(systemctl --failed --no-legend --plain | awk '{print $1}'); \
+                     if [ -z \"$UNITS\" ]; then echo 'Nessuna unità systemd in stato failed.'; \
+                     else echo \"Riavvio unità: $UNITS\"; systemctl restart $UNITS; systemctl --failed --no-pager --plain || true; fi",
+                    true,
+                    Some(t("Riavviare tutte le unità systemd attualmente in stato failed?")),
+                );
+            } else {
+                ui.label(t("systemd non è attivo su questo sistema."));
+            }
         });
         self.show_out(ui, "fixer", 260.0);
     }

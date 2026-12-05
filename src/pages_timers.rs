@@ -179,6 +179,14 @@ impl App {
     }
 
     pub(crate) fn ui_timers(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if !crate::systemd::has_systemd() {
+            ui::title(ui, t("Pianificatore di Manutenzione"));
+            ui::hint(
+                ui,
+                t("I timer richiedono systemd: su questo sistema la pianificazione non è disponibile."),
+            );
+            return;
+        }
         if !self.timer_loaded {
             self.timer_loaded = true;
             self.refresh_timers(ctx);

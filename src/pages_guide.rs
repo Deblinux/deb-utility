@@ -103,7 +103,7 @@ const GUIDE: &[(&str, &[Entry])] = &[
             ),
             (
                 "Log sistema",
-                "Mostra gli ultimi eventi e messaggi di sistema registrati da journalctl, con filtri per errori, avvio corrente e kernel. Include l'Assistente Correzione Crash & Errori, che riconosce automaticamente i guasti critici (memoria esaurita OOM, pacchetti bloccati, servizi falliti, firmware mancanti) e propone pulsanti di riparazione automatica con un clic.",
+                "Mostra gli ultimi eventi e messaggi di sistema. Se journalctl è disponibile usa il journal; su sistemi senza systemd (SysVinit / MX Linux) passa automaticamente ai log di sistema o a dmesg. Include filtri per errori, avvio corrente e kernel e l'Assistente Correzione Crash & Errori, che riconosce i guasti critici (memoria esaurita OOM, pacchetti bloccati, servizi falliti, firmware mancanti) e propone pulsanti di riparazione e riavvio dei servizi con un clic.",
                 "",
             ),
             (
@@ -313,7 +313,7 @@ const GUIDE: &[(&str, &[Entry])] = &[
             ),
             (
                 "Log debug",
-                "Mostra le operazioni eseguite da DebUtility e gli errori del journal di sistema; se trova errori noti ti suggerisce come risolverli. Puoi mettere in pausa il registro, pulirlo o ridurre lo spazio occupato su disco dai log di journald impostando una soglia massima in MB.",
+                "Mostra le operazioni eseguite da DebUtility e gli errori dei log di sistema: usa il journal quando disponibile, altrimenti i log classici o dmesg sui sistemi senza systemd (SysVinit / MX Linux). Se trova errori noti ti suggerisce come risolverli e offre pulsanti rapidi per riavviare i servizi coinvolti. Puoi mettere in pausa il registro, pulirlo e, solo con journald, ridurre lo spazio occupato impostando una soglia massima in MB.",
             "",
             ),
             (
