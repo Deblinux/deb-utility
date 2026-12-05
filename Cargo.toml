@@ -1,6 +1,6 @@
 [package]
 name = "debutility"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Pulizia, diagnosi e info di sistema per Debian (clone di Stacer in Rust)"
 
