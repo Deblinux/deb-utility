@@ -112,3 +112,9 @@ La password di root non viene mai salvata: le operazioni privilegiate passano da
 ## Compatibilità
 
 DebUtility legge configurazione, pianificazione e stato dell'ultima esecuzione anche dai vecchi percorsi `debclean`; al primo salvataggio scrive i nuovi percorsi `debutility`. Le vecchie unità systemd utente `debclean-maint.timer` e `debclean-maint.service` vengono riconosciute e disattivate quando si configura il nuovo timer.
+
+### Aggiornamento compatibilità e log (v1.0.0)
+* **Avvio su MX Linux / sistemi non-systemd:** risolta la validazione dei font all'avvio per evitare il panic `InvalidFont` su ambienti con font non standard.
+* **Fallback dei log senza `journalctl`:** introdotta la catena `Journal → File → Dmesg → None` (`/var/log/syslog`, `/var/log/messages`, `/var/log/kern.log`, `/var/log/daemon.log` e `dmesg`), con etichette dinamiche e report HTML allineati.
+* **Diagnostica, servizi e scorrimento:** distinti gli avvisi attesi su sistemi senza `systemd` (come `org.freedesktop.systemd1` e ACPI), aggiunte azioni rapide per i servizi rilevati nei log e reso scrollabile il riquadro **Possibili soluzioni**.
+* **Traduzioni e verifiche:** allineate tutte le chiavi multilingua e aggiornata la guida interna.
