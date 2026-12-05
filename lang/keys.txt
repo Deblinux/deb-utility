@@ -45,6 +45,7 @@ ANALISI PREDITTIVA SSD E NVME
 Usura, dati scritti e temperatura
  — usa la scheda Pulizia per liberare spazio
 {} pacchetti rimossi hanno ancora file di configurazione
+SysV/OpenRC: {} servizi attivi su {}
 Occupato {}{}
 In hold: {}
 (spento o non attivo)
@@ -574,6 +575,7 @@ Eliminare definitivamente i file di configurazione residui (.dpkg-old, .dpkg-dis
 Mostra servizi falliti
 Riavvia servizi falliti
 Riavviare tutte le unità systemd attualmente in stato failed?
+systemd non è attivo su questo sistema.
 Kernel, Grub e Recovery
 Rimuovi i kernel obsoleti per liberare spazio. Il kernel in uso è protetto.
 in uso
@@ -794,14 +796,16 @@ Gestione swap
 Valori bassi usano di più la RAM; valori alti spostano prima i dati sul disco. 10-30 è ideale per la maggior parte dei PC desktop.
 Ottimizza tutto
 Eseguire la manutenzione completa (TRIM, pulizia cache, ottimizzazione memoria)?
-Mostra gli ultimi eventi e messaggi di sistema registrati da journalctl. Utile per diagnosticare eventuali problemi.
 Usa i privilegi di amministratore (mostra tutti i messaggi)
+journalctl non disponibile: uso dmesg per mostrare i messaggi del kernel.
+Nessun log di sistema disponibile: journalctl non è installato, i file di log in /var/log non sono leggibili e dmesg non è disponibile.
 Filtro testo:
 Eliminati {} elementi
 Eliminare definitivamente i file di configurazione di {} pacchetti?
 Disinstallare permanentemente questi {} elementi Flatpak?
 Verifica di {}
 Eliminare definitivamente le cartelle di configurazione di questi {} elementi?
+journalctl non disponibile: uso i log di sistema da {}.
 Manager Container (Docker / Podman)
 Né Docker né Podman sono installati nel sistema.
 Installa docker.io o podman da terminale per gestire i container da qui.
@@ -1009,8 +1013,8 @@ Nessun pacchetto danneggiato o parzialmente installato.
 3. Stato Pacchetti APT
 Pacchetti Bloccati (Hold)
 Audit Integrità Pacchetti
+dmesg non disponibile: i messaggi del kernel non possono essere letti.
 4. Log di Errore Recenti (Avvio Corrente)
-Errori di Sistema (journalctl -p err)
 Errori del Kernel
 DebUtility - Report Diagnostica
 DebUtility — Report di Diagnostica di Sistema
@@ -1064,11 +1068,9 @@ Ripristinare il sistema a questo punto? Le modifiche successive andranno perse e
 ▶ Riprendi
 ⏸ Pausa
 🧽 Pulisci
-Errori di sistema (journal)
 Operazioni di DebUtility:
 Dimensione massima log journald:
 🧹 Riduci log journald
-Errori del journal:
 Distruggi file sicuro
 Sovrascrive più volte il file con dati casuali e zeri, poi lo elimina. L'operazione è irreversibile.
 File e cartelle da distruggere (uno per riga):
@@ -1194,9 +1196,12 @@ Aggiorna firme rkhunter
 Audit permessi e file esposti
 Gestione chiavi SSH
 Scanner Rootkit e Malware
+Servizio SysV/OpenRC
 Servizio mascherato dal sistema
 Gestore Servizi Systemd
+Gestore Servizi SysV/OpenRC
 Visualizza, avvia, arresta o sblocca i servizi di sistema (inclusi quelli mascherati).
+Visualizza, avvia, arresta o riavvia i servizi di sistema SysV/OpenRC.
 Ricarica elenco
 Nessun servizio caricato. Premi 'Ricarica elenco' per scansionare il sistema.
 Servizio
@@ -1440,6 +1445,7 @@ Nessuna esecuzione pianificata
 Il servizio di pulizia è terminato con errore.
 Test completato: esito e log aggiornati nella scheda.
 Pianificatore di Manutenzione
+I timer richiedono systemd: su questo sistema la pianificazione non è disponibile.
 Configura un'attività di sistema in background che avvia DebUtility in modalità headless alle ore impostate. L'esito e lo spazio liberato vengono salvati in un file di stato leggibile da questa scheda.
 Pianificazione attiva
 Aggiorna stato
@@ -1648,11 +1654,17 @@ Problemi con i pacchetti installati (DPKG/APT bloccato)
 Il gestore pacchetti è rimasto bloccato da un'installazione interrotta.
 Sblocca e ripara database pacchetti
 Nessun errore trovato: il sistema non ha registrato errori in questo avvio.
+Nota informativa
+Nota informativa: nei log compare un errore di org.freedesktop.systemd1. Su sistemi senza systemd (SysVinit, MX Linux) è un avviso atteso e non richiede riparazioni.
 Assistente Correzione Crash & Errori
 In base agli errori riscontrati nei log, DebUtility può applicare le seguenti correzioni automatiche:
 Possibili soluzioni
 Non ho una soluzione specifica per questi errori. Molti messaggi sono innocui se il computer funziona bene; se noti problemi, copia la riga dell'errore e cercala online.
 In base agli errori trovati ecco cosa puoi provare:
+Servizi di sistema coinvolti negli errori:
+Puoi riavviare un servizio con un clic: DebUtility usa systemctl oppure service in base al sistema.
+Riavvia servizio {}
+Riavviare il servizio {}? Verrà usato systemctl oppure service in base al sistema.
 Supporto live
 Sorgente file locale
 Sorgente CD-ROM
@@ -1733,6 +1745,7 @@ Nessun servizio in errore
 Orologio di sistema
 Sincronizzato via NTP
 Non sincronizzato
+timedatectl non disponibile: stato della sincronizzazione NTP non verificabile
 Riavvio
 Un aggiornamento richiede il riavvio del sistema
 Spazio su disco (/)
@@ -1869,6 +1882,12 @@ Ultimo controllo: {}
 Stato degli aggiornamenti e del sistema
 DebUtility: in esecuzione
 DebUtility: non in esecuzione
+Errori di sistema (journal)
+Errori di sistema (log di sistema)
+Errori del journal:
+Errori dei log di sistema:
+Mostra gli ultimi eventi e messaggi di sistema registrati da journalctl. Utile per diagnosticare eventuali problemi.
+Mostra gli ultimi eventi e messaggi di sistema registrati nei log di sistema. Utile per diagnosticare eventuali problemi.
 Giornaliera
 Settimanale
 Mensile
@@ -1905,7 +1924,7 @@ I servizi sono programmi che girano sempre in background (rete, SSH, Bluetooth, 
 Fermare servizi critici come networking o NetworkManager può togliere la connessione a Internet.
 Raccoglie gli strumenti per velocizzare il computer: analisi dell'avvio, regolazione della swappiness, TRIM per gli SSD, elenco dei processi più pesanti e «Ottimizza tutto» per una manutenzione completa in un colpo solo.
 Alcune operazioni richiedono i privilegi di amministratore.
-Mostra gli ultimi eventi e messaggi di sistema registrati da journalctl, con filtri per errori, avvio corrente e kernel. Include l'Assistente Correzione Crash & Errori, che riconosce automaticamente i guasti critici (memoria esaurita OOM, pacchetti bloccati, servizi falliti, firmware mancanti) e propone pulsanti di riparazione automatica con un clic.
+Mostra gli ultimi eventi e messaggi di sistema. Se journalctl è disponibile usa il journal; su sistemi senza systemd (SysVinit / MX Linux) passa automaticamente ai log di sistema o a dmesg. Include filtri per errori, avvio corrente e kernel e l'Assistente Correzione Crash & Errori, che riconosce i guasti critici (memoria esaurita OOM, pacchetti bloccati, servizi falliti, firmware mancanti) e propone pulsanti di riparazione e riavvio dei servizi con un clic.
 Controlla lo stato di salute del sistema (pacchetti, dipendenze, servizi, spazio, orologio...) e per ogni problema offre il pulsante «Correggi», incluso lo sblocco rapido dei pacchetti bloccati in «hold» e la riparazione automatica di grub-pc quando serve configurare il disco di avvio. Dispone inoltre di una scheda dedicata per la risoluzione automatica delle chiavi GPG mancanti (NO_PUBKEY) dai repository PPA. «Correggi tutto» applica tutte le correzioni insieme; gli strumenti manuali riparano il database APT, le dipendenze e le chiavi, verificano l'integrità dei pacchetti, permettono di controllare o ripulire i file .dpkg-old, .dpkg-dist, .ucf-dist e i pacchetti residui in stato rc e offrono il controllo o il riavvio rapido delle unità systemd fallite (systemctl --failed).
 Le correzioni modificano pacchetti e servizi: leggi il problema prima di applicarle, verifica i file .dpkg-dist prima di eliminarli se hai personalizzato una configurazione e controlla quali unità sono fallite prima di riavviarle in blocco.
 Controlla se ci sono aggiornamenti per i pacchetti APT (il sistema Debian e i suoi programmi) e per le app Flatpak. Puoi aggiornare solo APT, solo Flatpak o tutto con un clic.
@@ -1968,7 +1987,7 @@ Pericolo: eliminare uno snapshot è irreversibile e può togliere l'unica copia 
 Esporta l'intero profilo della macchina in un unico archivio compresso (.tar.gz) contenente pacchetti APT manuali, app Flatpak installate, repository aggiuntivi (/etc/apt/sources.list.d/), lanciatori utente (.desktop) e configurazioni dei Window Manager, includendo uno script automatico per ripristinare tutto sul nuovo sistema.
 Sovrascrive più volte un file o una cartella con dati casuali e poi li elimina, in modo che non siano recuperabili. Scegli il numero di passaggi.
 È irreversibile; su SSD e file system con snapshot la sovrascrittura non dà garanzie complete.
-Mostra le operazioni eseguite da DebUtility e gli errori del journal di sistema; se trova errori noti ti suggerisce come risolverli. Puoi mettere in pausa il registro, pulirlo o ridurre lo spazio occupato su disco dai log di journald impostando una soglia massima in MB.
+Mostra le operazioni eseguite da DebUtility e gli errori dei log di sistema: usa il journal quando disponibile, altrimenti i log classici o dmesg sui sistemi senza systemd (SysVinit / MX Linux). Se trova errori noti ti suggerisce come risolverli e offre pulsanti rapidi per riavviare i servizi coinvolti. Puoi mettere in pausa il registro, pulirlo e, solo con journald, ridurre lo spazio occupato impostando una soglia massima in MB.
 Raccoglie automaticamente lo stato dell'hardware, lo spazio disco, eventuali pacchetti APT bloccati e gli errori recenti di sistema in un unico file HTML formattato e pronto per essere condiviso o stampato in PDF.
 Qui scegli la lingua dell'interfaccia, attivi la pulizia rapida della cache utente all'avvio e puoi esportare o importare l'intero profilo delle preferenze di DebUtility in un file TOML per trasferirlo facilmente su altri sistemi. DebUtility non salva la password di root: usa pkexec e il sistema chiede l'autorizzazione quando serve.
 MODALITÀ CLI
@@ -1992,7 +2011,7 @@ Libera spazio con «Pulizia» (anche «Pulizia avanzata») ed elimina i file gra
 Errori di lettura o scrittura del disco: il disco potrebbe essere in avaria
 Fai subito un backup dei dati importanti, poi controlla la salute del disco in «Disco» → «Analisi disco» → «Stato e attributi». Se il disco risulta danneggiato, valuta di sostituirlo.
 Un servizio non si è avviato
-Apri il «Fixer» e premi «Correggi» su «Servizi systemd», oppure in «Pulizia» → «Servizi di sistema» controlla lo stato del servizio e riavvialo.
+Apri «Pulizia» → «Servizi di sistema», controlla lo stato del servizio e riavvialo. Sui sistemi con systemd puoi anche usare il «Fixer» e premere «Correggi» su «Servizi systemd».
 Un programma si è chiuso in modo anomalo (crash)
 Riavvia il programma. Se succede ancora, aggiornalo dalla scheda «Aggiornamenti» oppure reinstallalo da «App installate».
 Manca un firmware per una periferica (Wi-Fi, scheda video, audio...)
@@ -2005,7 +2024,7 @@ Tentativi di accesso con password errata
 Se non sei stato tu, cambia la password e attiva il firewall in «Sicurezza e firewall». Se sei stato tu, puoi ignorare il messaggio.
 Un dispositivo USB non viene riconosciuto
 Prova un'altra porta USB o un altro cavo e collega il dispositivo direttamente al computer, senza hub.
-Avviso ACPI del BIOS (molto comune)
+Avviso ACPI del BIOS (informativo, non critico)
 Di solito è innocuo e si può ignorare se il computer funziona bene. Un aggiornamento del BIOS del produttore può eliminarlo.
 Problema con il Bluetooth
 In «Pulizia» → «Servizi di sistema» controlla il servizio bluetooth e avvialo; in «Repository e driver» installa i firmware consigliati.

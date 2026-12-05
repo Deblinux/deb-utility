@@ -92,3 +92,9 @@ Informazioni su DebUtility
 Stato degli aggiornamenti e del sistema
 DebUtility: in esecuzione
 DebUtility: non in esecuzione
+Errori di sistema (journal)
+Errori di sistema (log di sistema)
+Errori del journal:
+Errori dei log di sistema:
+Mostra gli ultimi eventi e messaggi di sistema registrati da journalctl. Utile per diagnosticare eventuali problemi.
+Mostra gli ultimi eventi e messaggi di sistema registrati nei log di sistema. Utile per diagnosticare eventuali problemi.
