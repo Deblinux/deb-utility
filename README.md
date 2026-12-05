@@ -1,4 +1,4 @@
-# DebUtility 1.0.0
+# DebUtility 1.0.1
 
 Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra laterale scura, dashboard con indicatori circolari, tessere colorate e le schede del Deblinux Toolkit. Multilingua: Italiano, English, Español, Français, Deutsch, Português, Nederlands, Polski, Русский, Українська, Română e Čeština (elenco estendibile in `lang/langs.tsv`).
 
