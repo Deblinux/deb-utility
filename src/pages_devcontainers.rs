@@ -94,7 +94,37 @@ fn version_of(cmds: &[&str]) -> String {
     }
     String::new()
 }
+fn find_cargo_bin() -> Option<PathBuf> {
+    if has_cmd("cargo") {
+        let (_, out) = util::run_shell("command -v cargo 2>/dev/null", false);
+        let p = PathBuf::from(out.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
 
+    let mut candidates = Vec::new();
+    if let Ok(cargo_home) = std::env::var("CARGO_HOME") {
+        if !cargo_home.trim().is_empty() {
+            candidates.push(PathBuf::from(cargo_home).join("bin/cargo"));
+        }
+    }
+    let home = PathBuf::from(util::home());
+    if !home.as_os_str().is_empty() {
+        candidates.push(home.join(".cargo/bin/cargo"));
+    }
+
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn cargo_version_string() -> String {
+    let Some(cargo_path) = find_cargo_bin() else {
+        return String::new();
+    };
+    let quoted = util::shq(&cargo_path.to_string_lossy());
+    let (_, out) = util::run_shell(&format!("{quoted} --version 2>&1 | head -n 1"), false);
+    out.trim().lines().next().unwrap_or("").trim().to_string()
+}
 // ---- Stats filesystem e date -------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
@@ -593,7 +623,7 @@ pub fn scan_all<F: FnMut(f32, &str)>(mut progress: F) -> Report {
             if v.is_empty() { rt.to_string() } else { format!("{rt} · {v}") }
         })
         .unwrap_or_default();
-    let cargo_ver = version_of(&["cargo"]);
+    let cargo_ver = cargo_version_string();
     let node_ver = version_of(&["node", "npm", "pnpm", "yarn"]);
     let py_ver = version_of(&["python3", "python", "pip3", "uv"]);
     let home = PathBuf::from(util::home());
