@@ -1,10 +1,10 @@
-# DebUtility 1.0.1
+# DebUtility 1.2.0
 
 Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra laterale scura, dashboard con indicatori circolari, tessere colorate e le schede del Deblinux Toolkit. Multilingua: Italiano, English, Español, Français, Deutsch, Português, Nederlands, Polski, Русский, Українська, Română e Čeština (elenco estendibile in `lang/langs.tsv`).
 
-**Versione corrente:** 1.0.0. **Ultime note di rilascio disponibili:** [DebUtility 1.0.0 — note di rilascio](docs/DebUtility_1.0.0_Note_rilascio.md).
+**Versione corrente:** 1.2.0. **Ultime note di rilascio disponibili:** [DebUtility 1.0.0 — note di rilascio](docs/DebUtility_1.0.0_Note_rilascio.md).
 
-**Manuale PDF per principianti (edizione 1.0.0):** [Guida completa a DebUtility v1.0.0](docs/DebUtility_1.0.0_Guida_completa.pdf)
+**Manuale PDF per principianti (edizione 1.2.0):** [Guida completa a DebUtility v1.0.0](docs/DebUtility_1.0.0_Guida_completa.pdf)
 
 ## Schede
 
@@ -38,7 +38,7 @@ Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra latera
 
 **Spiegazioni per principianti**: ogni scheda importante ha in alto un riquadro blu che spiega in breve a cosa serve e come usarla.
 
-## Coda operazioni, tabelle e layout adattivo (0.3.0)
+## Coda operazioni, tabelle e layout adattivo (1.2.0)
 
 - **Coda FIFO**: le operazioni lunghe (scansioni, pulizie, aggiornamenti APT/Flatpak, rimozioni, ripristini) non vengono più scartate se il programma è occupato: vengono accodate ed eseguite una alla volta, nell'ordine in cui sono state richieste. La coda è limitata a 12 operazioni per evitare accumuli accidentali.
 - **Tabelle principali più usabili**: Processi, App installate, Servizi di sistema e Storico APT hanno filtro rapido con pulsante di svuotamento, contatore compatto `X / Y`, intestazioni ordinabili con indicatore `▲/▼` e ordinamento coerente per tipo (alfabetico case-insensitive, numerico per CPU/RAM/PID, cronologico per data/ora). Dove applicabile, la selezione multipla usa controlli uniformi e azioni in blocco adattive allo spazio disponibile.
