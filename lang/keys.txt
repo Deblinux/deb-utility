@@ -477,6 +477,7 @@ Aggiornamenti
 Pianificatore
 Sviluppo & Container
 Info hardware
+Lingua di sistema
 Disco
 Analizzatore spazio
 Processi
@@ -930,6 +931,15 @@ Selezionati: {}
 {} · {} pacchetti · {}
 {} · {} · {} pacchetti
 Pacchetti di questa versione ({})
+Compatibile con qualsiasi ambiente desktop (GNOME, KDE, XFCE, IceWM, Wayland/X11) e sessioni testuali. L'applicazione completa avviene al nuovo accesso o riavvio.
+Locale attivo:
+Non rilevato
+Ricarica
+Nuovo locale:
+Genera e imposta
+Impostare il locale di sistema
+Locale già generati
+Nessun locale UTF-8 rilevato da locale -a.
 ✘ Nessuna cartella utente disponibile per i lanciatori.
 Editor Menu Applicazioni e Window Manager
 Gestisce i lanciatori XDG e rigenera i menu testuali per IceWM, JWM, Openbox e Fluxbox: nascondi o mostra una voce vale su MATE, KDE, Cinnamon, LXQt, LXDE, XFCE e qualsiasi window manager.
@@ -1935,6 +1945,7 @@ La rimozione richiede i privilegi di amministratore e l'esecuzione del demone sn
 Analizza Docker/Podman e gli strumenti di sviluppo (Rust/Cargo, Node.js, Python). Mostra immagini e container inutilizzati, cartelle target/ e node_modules inattive e cache dei gestori di pacchetti, con dimensione e data dell'ultima modifica. Spunta gli elementi da eliminare e premi «Pulisci selezionati».
 Le cartelle target/ e node_modules sono deselezionate di default: ricostruirle può richiedere tempo. Il prune dei container rimuove definitivamente immagini e volumi orfani.
 Sei schede: Info (sistema, memoria, dischi, rete), Hardware e rete (processore, scheda madre, modelli dei dischi, gateway), Memoria RAM (marca, tipo e velocità di ogni modulo), Scheda video (modello, driver, memoria video, monitor), Tutti i componenti (elenco completo del computer) e About. Serve a sapere esattamente che computer hai.
+Permette di rilevare il locale attivo, visualizzare quelli già generati e generarne/impostarne uno nuovo (UTF-8) per il sistema. È compatibile con ambienti desktop (GNOME, KDE, XFCE, IceWM, Wayland/X11) e sessioni testuali; l'applicazione completa avviene al nuovo accesso o riavvio. Le modifiche di sistema richiedono autorizzazione amministrativa (pkexec).
 Mostra il tipo di ogni disco (SSD, NVMe, HDD, USB). Analisi disco controlla la salute con SMART, File grandi trova i file pesanti e inutilizzati, Spazio disco calcola la dimensione delle cartelle e Stress test mette sotto sforzo CPU e RAM per scoprire instabilità.
 Lo stress test porta il computer al limite: salva il lavoro prima di avviarlo.
 Esplora le cartelle del file system per individuare a colpo d'occhio quali file o directory occupano più spazio, permettendo di navigare tra le directory e analizzarne i contenuti in modo visivo.
