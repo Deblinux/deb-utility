@@ -1163,7 +1163,7 @@ ui.add_space(3.0);
         ui.horizontal_wrapped(|ui| {
             self.run_btn_snapshot(
                 ui, ctx, t("Ripara database APT"), "fixer",
-                "if command -v fuser >/dev/null 2>&1 && fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock >/dev/null 2>&1; then echo 'apt/dpkg è in esecuzione: attendi che finisca prima di riparare.'; exit 1; fi; rm -f /var/lib/apt/lists/lock /var/cache/apt/archives/lock; dpkg --configure -a; apt-get -y -f install; apt-get update",
+                "if { command -v fuser >/dev/null 2>&1 && fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock >/dev/null 2>&1; } || pgrep -x apt >/dev/null 2>&1 || pgrep -x apt-get >/dev/null 2>&1 || pgrep -x aptitude >/dev/null 2>&1 || pgrep -x dpkg >/dev/null 2>&1; then echo 'apt/dpkg è in esecuzione: attendi che finisca prima di riparare.'; exit 1; fi; rm -f /var/lib/apt/lists/lock /var/cache/apt/archives/lock; dpkg --configure -a; apt-get -y -f install; apt-get update",
                 true, None,
             );
             self.run_btn_snapshot(ui, ctx, t("Correggi dipendenze rotte"), "fixer", "apt-get -y -f install", true, None);
@@ -1411,7 +1411,7 @@ ui.add_space(3.0);
             );
             self.run_btn(
                 ui, ctx, t("♻ Reinstalla GRUB"), "recovery",
-                "if [ -d /sys/firmware/efi ]; then grub-install; else grub-install \"/dev/$(lsblk -no pkname \"$(findmnt -no SOURCE /)\" | head -1)\"; fi; update-grub",
+                "if [ -d /sys/firmware/efi ]; then grub-install; else ROOT_SRC=\"$(findmnt -no SOURCE / 2>/dev/null | head -n1)\"; DEV=\"\"; if [ -n \"$ROOT_SRC\" ] && [ -e \"$ROOT_SRC\" ]; then DEV=\"$(lsblk -spnro NAME,TYPE \"$ROOT_SRC\" 2>/dev/null | awk '$2==\"disk\"{print $1; exit}')\"; fi; if [ -z \"$DEV\" ]; then DISKS=\"$(lsblk -dpno NAME,TYPE 2>/dev/null | awk '$2==\"disk\"{print $1}')\"; COUNT=\"$(printf '%s\\n' \"$DISKS\" | sed '/^$/d' | wc -l)\"; if [ \"$COUNT\" -eq 1 ]; then DEV=\"$DISKS\"; fi; fi; if [ -n \"$DEV\" ] && [ -b \"$DEV\" ]; then grub-install \"$DEV\"; else echo 'ERRORE: disco GRUB non determinabile in modo univoco (LVM/LUKS/multi-disco)' >&2; exit 1; fi; fi; update-grub",
                 true,
                 Some(t("Reinstallare il bootloader GRUB? Operazione delicata: assicurati di avere un backup.")),
             );

@@ -81,7 +81,7 @@ sysctl -n net.ipv4.tcp_syncookies net.ipv4.conf.all.rp_filter fs.protected_symli
 
             PASSWD_PERM=$(stat -c %a /etc/passwd)
             SHADOW_PERM=$(stat -c %a /etc/shadow)
-            SUDOERS_PERM=$(stat -c %a /etc/sudoers)
+            SUDOERS_PERM=$(stat -c %a /etc/sudoers 2>/dev/null || echo "assente")
 
             echo "• /etc/passwd permessi: $PASSWD_PERM (Consigliato: 644)"
             echo "• /etc/shadow permessi: $SHADOW_PERM (Consigliato: 640 o 000)"
@@ -89,9 +89,10 @@ sysctl -n net.ipv4.tcp_syncookies net.ipv4.conf.all.rp_filter fs.protected_symli
 
             # Correzione automatica sicura: /etc/shadow veniva solo controllato.
             [ "$PASSWD_PERM" = "644" ] || chmod 644 /etc/passwd
-            [ "$SUDOERS_PERM" = "440" ] || chmod 440 /etc/sudoers
+            [ "$SUDOERS_PERM" = "440" ] || [ "$SUDOERS_PERM" = "assente" ] || chmod 440 /etc/sudoers
             [ "$SHADOW_PERM" = "640" ] || [ "$SHADOW_PERM" = "000" ] || chmod 640 /etc/shadow
-            stat -c '%n %a' /etc/passwd /etc/shadow /etc/sudoers
+            stat -c '%n %a' /etc/passwd /etc/shadow
+            [ ! -e /etc/sudoers ] || stat -c '%n %a' /etc/sudoers
             echo "✔ Audit permessi completato e correzioni verificate."
             "#;
 

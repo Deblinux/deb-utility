@@ -119,6 +119,9 @@ fn path() -> PathBuf {
         };
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d).map_err(|e| failed(&e))?;
+            // Se l'app gira come root (pkexec) la cartella non deve restare di
+            // root: altrimenti l'avvio successivo da utente non potrebbe salvare.
+            crate::util::chown_to_invoking_user(d);
         }
         let mut text = format!(
                 "quick_clean={}\nlang={}\ndark_mode={}\ncheck_updates={}\ntelemetry_guard_enabled={}\n",
@@ -443,7 +446,7 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
             &mut self.sub,
             &[t("File e cartelle"), t("Pacchetti di sistema"), t("Punti di ripristino")],
         );
-        let dst = util::shq(self.backup_dst.trim());
+        let dst = util::shq(&util::expand_path(self.backup_dst.trim()));
         match self.sub {
             0 => {
                 ui::hint(
@@ -458,8 +461,8 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
                     ui.label(t("Destinazione:"));
                     ui.add(egui::TextEdit::singleline(&mut self.backup_dst).desired_width(ui::fit_width(ui, 420.0, 160.0)));
                 });
-                let src = util::shq(self.backup_src.trim().trim_end_matches('/'));
-                let dst = util::shq(self.backup_dst.trim());
+                let src = util::shq(util::expand_path(self.backup_src.trim()).trim_end_matches('/'));
+                let dst = util::shq(&util::expand_path(self.backup_dst.trim()));
                 let script = format!(
                     "mkdir -p {dst} && if command -v rsync >/dev/null 2>&1; then rsync -a {src} {dst}/; else cp -a {src} {dst}/; fi && echo 'Backup completato'"
                 );
@@ -478,7 +481,7 @@ pub(crate) fn ui_firewall(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
                     ui.add(egui::TextEdit::singleline(&mut self.backup_dst).desired_width(ui::fit_width(ui, 420.0, 160.0)));
                 });
                 let repo_script =
-                    repository_backup_script(self.backup_dst.trim(), &util::username());
+                    repository_backup_script(&util::expand_path(self.backup_dst.trim()), &util::username());
                 if let Err(error) = &repo_script {
                     ui.colored_label(ui::semantic_text(ui::WARN), error.as_str());
                 }

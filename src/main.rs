@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 #![allow(deprecated)]
 mod cleaner;
+mod pages_locale;
 mod health;
 mod pages_mounts;
 mod i18n;
@@ -148,6 +149,7 @@ pub enum Page {
     SystemEditor,
     TelemetryGuard,
     Mounts,
+    Locale,
     DevContainers,
     KernelBoot,
 }
@@ -178,6 +180,7 @@ const MENU: &[(&str, &[(Page, &str)])] = &[
         "SISTEMA",
         &[
             (Page::Info, "Info hardware"),
+            (Page::Locale, "Lingua di sistema"),
             (Page::Disk, "Disco"),
             (Page::DiskAnalyzer, "Analizzatore spazio"),
             (Page::DiskTreemap, "Analizzatore Disco"),
@@ -466,17 +469,26 @@ pub fn fix_job(cmd: String) -> Job {
         if !ok && (low_first.contains("grub-pc") || low_first.contains("install_devices")) {
             ch.send(Msg::Log("▶ Rilevo il disco per configurare grub-pc senza terminale...".into()));
             prog.status(t("Rilevamento del disco per GRUB..."));
+
             let grub_fix = "export DEBIAN_FRONTEND=noninteractive; \
-                ROOT_SRC=\"$(findmnt -no SOURCE / 2>/dev/null | head -n1)\"; \
-                PK=\"$(lsblk -no pkname \"$ROOT_SRC\" 2>/dev/null | head -n1)\"; \
-                DEV=\"\"; \
-                if [ -n \"$PK\" ] && [ -b \"/dev/$PK\" ]; then DEV=\"/dev/$PK\"; fi; \
-                if [ -z \"$DEV\" ]; then DEV=\"$(lsblk -dpno NAME,TYPE 2>/dev/null | awk '$2==\"disk\"{print $1; exit}')\"; fi; \
-                if [ -n \"$DEV\" ]; then \
-                  printf 'grub-pc grub-pc/install_devices multiselect %s\\ngrub-pc grub-pc/install_devices_empty boolean false\\n' \"$DEV\" | debconf-set-selections; \
-                fi; \
-                dpkg --configure -a; \
-                apt-get -y -f install";
+                    ROOT_SRC=\"$(findmnt -no SOURCE / 2>/dev/null | head -n1)\"; \
+                    DEV=\"\"; \
+                    if [ -n \"$ROOT_SRC\" ] && [ -e \"$ROOT_SRC\" ]; then \
+                        DEV=\"$(lsblk -spnro NAME,TYPE \"$ROOT_SRC\" 2>/dev/null | awk '$2==\"disk\"{print $1; exit}')\"; \
+                    fi; \
+                    if [ -z \"$DEV\" ]; then \
+                        DISKS=\"$(lsblk -dpno NAME,TYPE 2>/dev/null | awk '$2==\"disk\"{print $1}')\"; \
+                        COUNT=\"$(printf '%s\n' \"$DISKS\" | sed '/^$/d' | wc -l)\"; \
+                        if [ \"$COUNT\" -eq 1 ]; then DEV=\"$DISKS\"; fi; \
+                    fi; \
+                    if [ -n \"$DEV\" ] && [ -b \"$DEV\" ]; then \
+                        printf 'grub-pc grub-pc/install_devices multiselect %s\\ngrub-pc grub-pc/install_devices_empty boolean false\\n' \"$DEV\" | debconf-set-selections; \
+                    else \
+                        echo 'AVVISO: disco GRUB non determinabile in modo univoco (LVM/LUKS/multi-disco); salto debconf-set-selections' >&2; \
+                    fi; \
+                    dpkg --configure -a; \
+                    apt-get -y -f install";
+
             let (ok2, out2) = util::run_shell(grub_fix, true);
             ok = ok2;
             out = format!(
@@ -654,6 +666,7 @@ pub struct App {
     /// Inizio dei messaggi della scheda corrente: la barra di stato ignorava
     /// i messaggi vecchi, così cambiando pagina non restano scritte come
     /// "Treemap aggiornata." di un'altra sezione.
+    locale_state: pages_locale::LocaleState,
     status_from: usize,
     log_pause: bool,
     log_frozen: String,
@@ -1011,6 +1024,7 @@ impl App {
             apt_live_msg: None,
             diag_log_path: format!("{home}/debutility-diag.log"),
             mounts_state: pages_mounts::MountsState::default(),  
+            locale_state: pages_locale::LocaleState::default(),
             slow_diag: Vec::new(),
             slow_diag_ran: false,   
             safe_report: None, 
@@ -1410,8 +1424,9 @@ impl App {
         privileged: bool,
         confirm: Option<&str>,
     ) {
-        let job = self.with_snapshot(cmd_job(key, script.to_string(), privileged));
         if ui.add_enabled(self.action_enabled(), egui::Button::new(label)).clicked() {
+            // Il job viene costruito solo al clic, non a ogni frame.
+            let job = self.with_snapshot(cmd_job(key, script.to_string(), privileged));
             match confirm {
                 Some(t) => self.confirm = Some((t.to_string(), job)),
                 None => self.spawn(ctx, job),
@@ -1690,6 +1705,11 @@ impl App {
                 }
             }  
             Page::Mounts => self.load_mounts(ctx),
+            Page::Locale => {
+                if self.locale_state.available.is_empty() && self.locale_state.current_lang.is_empty() {
+                    self.locale_state = pages_locale::read_locale_state();
+                }
+            }
             Page::DevContainers => {
                 if self.dev_report.categories.is_empty() {
                     self.dev_scan(ctx);
@@ -4266,6 +4286,7 @@ impl eframe::App for App {
                     Page::SystemEditor => self.ui_system_editor(ui, ctx),
                     Page::TelemetryGuard => self.ui_telemetry_guard(ui, ctx),
                     Page::Mounts => self.ui_mounts(ui, ctx),
+                    Page::Locale => self.ui_locale(ui, ctx),
                     Page::DevContainers => self.ui_dev_containers(ui, ctx),
                     Page::KernelBoot => self.ui_kernel_boot(ui, ctx),
                 }

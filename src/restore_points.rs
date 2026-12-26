@@ -338,7 +338,10 @@ pub fn scan(progress: &mut impl FnMut(f32, &str)) -> Scan {
 
     if timeshift_available {
         progress(0.3, t("Lettura dell'elenco Timeshift..."));
-        let (_, out) = util::run_shell("timeshift --list --scripted 2>/dev/null", false);
+        let (ok, out) = util::run_shell("timeshift --list --scripted 2>/dev/null", false);
+        if !ok {
+            progress(0.35, t("Timeshift non accessibile senza privilegi: uso le cartelle trovate"));
+        }
         for line in out.lines() {
             if let Some(mut point) = parse_timeshift_line(line) {
                 if !seen.insert(point.id.clone()) {
@@ -389,7 +392,11 @@ fn found_dirs() -> Vec<Point> {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().to_string();
-            if skip_snapshots && name == "snapshots" {
+            // Nella radice /timeshift stanno anche cartelle di servizio
+            // (snapshots, snapshots-ondemand, restore...): non sono punti di ripristino.
+            if skip_snapshots
+                && (name.starts_with("snapshots") || name == "restore" || name == "lost+found")
+            {
                 continue;
             }
             if !valid_id(&name) {
@@ -411,20 +418,56 @@ fn found_dirs() -> Vec<Point> {
 /// per avanzare la barra di avanzamento punto per punto con una sola richiesta
 /// di autorizzazione a Polkit.
 pub fn delete_script(points: &[Point]) -> String {
-    let mut script = String::from("set -u\n");
+    let mut script = String::from("set -u\nfail=0\n");
     for (i, point) in points.iter().enumerate() {
         script.push_str(&format!("echo 'DU_RP_{}'\n", i));
         if point.via_timeshift && valid_id(&point.id) {
             script.push_str(&format!(
-                "timeshift --delete --snapshot {} --yes\n",
+                "timeshift --delete --snapshot {} --yes || fail=1\n",
                 util::shq(&point.id)
             ));
-        } else if is_removable(&point.path) {
-            script.push_str(&format!("rm -rf -- {}\n", util::shq(&point.path.to_string_lossy())));
+            } else if is_removable(&point.path) {
+            let p = util::shq(&point.path.to_string_lossy());
+            script.push_str(&format!(
+                "if command -v btrfs >/dev/null 2>&1 && btrfs subvolume show {p} >/dev/null 2>&1; then \
+                    btrfs subvolume delete --commit-after {p} || fail=1; \
+                 else \
+                    rm -rf -- {p} || fail=1; \
+                 fi\n"
+            ));
         } else {
             script.push_str("echo 'Punto di ripristino non valido: rimozione annullata' >&2; exit 1\n");
         }
     }
+    // Senza `set -e` l'esito dello script sarebbe sempre quello dell'ultimo
+    // `echo`: si segnala il fallimento se anche un solo punto non è stato rimosso.
+    script.push_str(
+        "[ \"$fail\" -eq 0 ] || { echo 'Alcuni punti di ripristino non sono stati rimossi' >&2; exit 1; }\n",
+    );
     script.push_str("echo 'DU_RP_DONE'\n");
     script
+}
+
+#[cfg(test)]
+mod regressioni_rimozione {
+    use super::*;
+
+    #[test]
+    fn lo_script_di_rimozione_segnala_i_fallimenti() {
+        let point = Point {
+            id: "2026-01-01_00-00-00".into(),
+            path: PathBuf::from("/timeshift/snapshots/2026-01-01_00-00-00"),
+            via_timeshift: true,
+            name: String::new(),
+            date: String::new(),
+            kind: String::new(),
+            snapshot_type: String::new(),
+            size: String::new(),
+        };
+        let script = delete_script(&[point]);
+        assert!(script.contains("--yes || fail=1"));
+        let fail_check = script.find("exit 1").expect("controllo finale");
+        let done = script.find("DU_RP_DONE'\n").expect("marcatore finale");
+        assert!(fail_check < done, "DU_RP_DONE solo se tutte le rimozioni sono riuscite");
+    }
 }

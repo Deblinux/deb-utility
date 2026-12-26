@@ -22,13 +22,47 @@ const PROTECTED_NAMES: &[&str] = &[
     "ca-certificates", "ca-certificates.conf", "networkmanager", "pulse", "xdg", "profile",
     "profile.d", "bash.bashrc", "environment", "fonts", "mime.types", "services", "protocols",
     "login.defs", "nsswitch.conf", "locale.gen", "localtime", "timezone", "issue", "motd",
+    "debian_version", "debian_chroot", "lsb-release", "crypttab", "mtab", "mdadm", "lvm",
+    "cryptsetup-initramfs", "shells", "ld.so.cache", "ld.so.preload", "adjtime", "apparmor",
+    "apparmor.d", "audit", "subuid", "subgid", "nologin", "sudo.conf", "sudo_logsrvd.conf",
+    "rc.local", "inittab", "logrotate.conf", "logrotate.d", "rsyslog.conf", "rsyslog.d",
+    "wpa_supplicant", "gai.conf", "updatedb.conf", "host.conf", "hosts.allow", "hosts.deny",
+    "networks", "lightdm", "gdm3", "sddm.conf", "sddm.conf.d", "vconsole.conf", "locale.conf",
+    "console-setup", "keyboard", "issue.net", "magic", "manpath.config", "ufw", "iptables",
+    "nftables.conf", "tmpfiles.d", "cups", "bluetooth", "avahi", "libaudit.conf",
 ];
 
 /// Lunghezza minima della ricerca: con 1-3 caratteri quasi tutto in /etc corrisponderebbe.
 const MIN_QUERY_LEN: usize = 4;
 
 fn is_protected(name_lower: &str) -> bool {
-    PROTECTED_NAMES.contains(&name_lower)
+    // Le copie di sicurezza di sistema (`passwd-`, `shadow-`, `file~`) sono
+    // protette come il file originale.
+    let base = name_lower.trim_end_matches(['-', '~']);
+    PROTECTED_NAMES.contains(&name_lower) || PROTECTED_NAMES.contains(&base)
+}
+const RESIDUAL_DIRS: [&str; 7] = [
+    "/etc",
+    "/lib/udev/rules.d",
+    "/etc/udev/rules.d",
+    "/etc/dbus-1/system.d",
+    "/etc/polkit-1/actions",
+    "/etc/cron.d",
+    "/usr/share/polkit-1/actions",
+];
+
+fn is_safe_residual_path(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if !RESIDUAL_DIRS.iter().any(|d| Path::new(d) == parent) {
+        return false;
+    }
+    let Some(file_name) = path.file_name() else {
+        return false;
+    };
+    let name_lower = file_name.to_string_lossy().to_lowercase();
+    !name_lower.is_empty() && !is_protected(&name_lower)
 }
 
 /// Scansiona il file system alla ricerca di residui associati a una determinata app o pacchetto.
@@ -132,13 +166,16 @@ impl App {
                     )
                     .clicked()
                 {
-                    let paths_to_remove: Vec<String> = self
-                        .app_lifecycle_residuals
-                        .iter()
-                        .filter(|i| i.selected)
-                        .map(|i| i.path.to_string_lossy().to_string())
-                        .collect();
+                let paths_to_remove: Vec<String> = self
+    .app_lifecycle_residuals
+    .iter()
+    .filter(|i| i.selected && is_safe_residual_path(&i.path))
+    .map(|i| i.path.to_string_lossy().to_string())
+    .collect();
 
+if paths_to_remove.is_empty() {
+    return;
+}
                     // Percorsi quotati per la shell; eseguito come amministratore (pkexec)
                     let args = paths_to_remove
                         .iter()
@@ -158,5 +195,18 @@ impl App {
                 ui.label(t("Dopo l'eliminazione premi di nuovo «Cerca Residui Invisibili» per aggiornare l'elenco."));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod regressioni_protezione {
+    use super::*;
+
+    #[test]
+    fn file_di_sistema_e_loro_copie_non_sono_eliminabili() {
+        for name in ["debian_version", "crypttab", "lvm", "mdadm", "passwd-", "shadow-", "fstab~"] {
+            assert!(is_protected(name), "{name} deve essere protetto");
+        }
+        assert!(!is_protected("vlc"));
     }
 }

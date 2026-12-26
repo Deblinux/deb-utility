@@ -134,6 +134,7 @@ pub fn page_risk(page: Page) -> RiskLevel {
         Fixer | Kernel | KernelBoot | Repos | Startup | Perms | Services | Synaptic | Shredder
         | AppLifecycle | Duplicates | Firewall | SecurityHardening | SystemEditor
         | RestoreHistory => Delicate,
+        | Locale => Caution,
     }
 }
 
@@ -1115,6 +1116,7 @@ fn page_color(p: Page) -> Color32 {
         Page::Mounts => (50, 150, 220),
         Page::DevContainers => (40, 150, 180),
         Page::KernelBoot => (70, 140, 190),
+        Page::Locale => (70, 140, 190),
     };
     Color32::from_rgb(r, g, b)
 }
@@ -1371,6 +1373,18 @@ pub fn page_icon(p: &egui::Painter, c: Pos2, size: f32, page: Page) {
             rr(pt(-0.95, -0.75), pt(0.95, -0.15));
             rr(pt(-0.95, -0.15), pt(0.95, 0.35));
             rr(pt(-0.95, 0.35), pt(0.95, 0.85));
+        }
+        Page::Locale => {
+            p.circle_stroke(c, s, st);
+            line(pt(-1.0, 0.0), pt(1.0, 0.0), th);
+            line(pt(0.0, -1.0), pt(0.0, 1.0), th);
+            let pts: Vec<Pos2> = (0..=24)
+                .map(|i| {
+                    let a = i as f32 / 24.0 * TAU;
+                    pt(0.5 * a.cos(), a.sin())
+                })
+                .collect();
+            poly(pts, th);
         }
     }
 }

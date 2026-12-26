@@ -141,6 +141,13 @@ fn home_for_account(account: &str) -> Option<String> {
 }
 
 pub fn username() -> String {
+    // Il nome utente non cambia durante la vita del processo: lo si risolve una
+    // volta sola (da root richiede un processo `getent`, e veniva ripetuto a ogni frame).
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(resolve_username).clone()
+}
+
+fn resolve_username() -> String {
     // Con pkexec/sudo `$USER` è root: risolvere l'account reale evita di
     // leggere/modificare i gruppi (o generare chiavi) dell'utente sbagliato.
     if is_root() {

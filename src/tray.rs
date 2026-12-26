@@ -1154,7 +1154,6 @@ fn build_menu(state: &Arc<TrayState>, guard: &Rc<LaunchGuard>) -> gtk::Menu {
         // l'app la spunta risulta deselezionata.
         disable_tray_autostart();
         gtk::main_quit();
-        std::process::exit(0);
     });
 
     menu.show_all();
@@ -1365,6 +1364,14 @@ fn make_red_pixbuf(normal: &gdk_pixbuf::Pixbuf) -> Option<gdk_pixbuf::Pixbuf> {
         let width = red.width() as usize;
         let height = red.height() as usize;
         let pixels = red.pixels();
+        let expected_rowstride = width.checked_mul(channels)?;
+        if rowstride < expected_rowstride {
+            return None;
+        }
+        let required_len = rowstride.checked_mul(height)?;
+        if pixels.len() < required_len {
+            return None;
+        }
         for y in 0..height {
             for x in 0..width {
                 let pos = y * rowstride + x * channels;
@@ -1610,19 +1617,20 @@ fn create_about_window(
 
 fn main() {
     // Istanza singola: se un'altra tray è attiva, esci senza creare duplicati.
-    let _tray_instance_lock: Option<UnixListener> = if let Some(path) = tray_instance_socket_path() {
-        if UnixStream::connect(&path).is_ok() {
+let tray_socket_path = tray_instance_socket_path();
+    let _tray_instance_lock: Option<UnixListener> = if let Some(ref path) = tray_socket_path {
+        if UnixStream::connect(path).is_ok() {
             std::process::exit(0);
         }
-        if let Ok(meta) = std::fs::symlink_metadata(&path) {
-            if meta.file_type().is_socket() {
-                let _ = std::fs::remove_file(&path);
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if !meta.file_type().is_symlink() && meta.file_type().is_socket() {
+                let _ = std::fs::remove_file(path);
             }
         }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        match UnixListener::bind(&path) {
+        match UnixListener::bind(path) {
             Ok(listener) => Some(listener),
             Err(_) => std::process::exit(0),
         }
@@ -1710,7 +1718,14 @@ fn main() {
     });
 
     spawn_monitor(Arc::clone(&state), trigger);
-    gtk::main();
+gtk::main();
+    if let Some(path) = tray_socket_path {
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if !meta.file_type().is_symlink() && meta.file_type().is_socket() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

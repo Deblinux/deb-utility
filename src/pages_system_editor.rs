@@ -141,7 +141,14 @@ trap - EXIT"#;
                     Err(tf("Salvataggio fallito: {}", &[&err]))
                 }
             }
-            Err(e) => Err(tf("Errore esecuzione pkexec: {}", &[&e])),
+         Err(e) => {
+    let err_str = e.to_string();
+    if crate::util::is_root() {
+        Err(tf("Errore esecuzione salvataggio: {}", &[&err_str]))
+    } else {
+        Err(tf("Errore esecuzione pkexec: {}", &[&err_str]))
+    }
+}
         }
     }
 

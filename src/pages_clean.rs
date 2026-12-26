@@ -77,7 +77,13 @@ fn power_supply_is_battery(path: &Path) -> bool {
     let supply_type = fs::read_to_string(path.join("type")).unwrap_or_default();
     let supply_type = supply_type.trim();
     if !supply_type.is_empty() {
-        return supply_type.eq_ignore_ascii_case("Battery");
+        if !supply_type.eq_ignore_ascii_case("Battery") {
+            return false;
+        }
+        // Le batterie di mouse, tastiere e controller wireless hanno scope
+        // "Device": non fanno di un PC fisso un portatile.
+        let scope = fs::read_to_string(path.join("scope")).unwrap_or_default();
+        return !scope.trim().eq_ignore_ascii_case("Device");
     }
     path.file_name()
         .map(|n| n.to_string_lossy().to_ascii_uppercase().starts_with("BAT"))
@@ -243,7 +249,7 @@ pub(crate) fn delete_empty_items<F: FnMut(usize, usize, &str)>(
     }
     let (mut ok, mut err) = (0, 0);
     for p in &list {
-        if !p.starts_with(&home) || p == &home {
+        if !Path::new(p).starts_with(&home) || p == &home {
             err += 1;
             continue;
         }
@@ -428,12 +434,18 @@ impl App {
                 }
             }
         });
-        egui::ScrollArea::vertical().id_source(if dirs { "adv_d" } else { "adv_f" }).max_height(165.0).show(ui, |ui| {
-            for f in list.iter_mut().take(500) {
-                let rel = f.path.strip_prefix(&home).unwrap_or(&f.path).to_string();
-                ui.checkbox(&mut f.sel, format!("~{rel}"));
-            }
-        });
+        // Elenco virtualizzato: mostra TUTTI gli elementi trovati (anche migliaia)
+        // disegnando solo le righe visibili, così ciò che è selezionato è sempre visibile.
+        let row_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+        egui::ScrollArea::vertical()
+            .id_source(if dirs { "adv_d" } else { "adv_f" })
+            .max_height(165.0)
+            .show_rows(ui, row_h, list.len(), |ui, range| {
+                for f in list[range].iter_mut() {
+                    let rel = f.path.strip_prefix(&home).unwrap_or(&f.path).to_string();
+                    ui.checkbox(&mut f.sel, format!("~{rel}"));
+                }
+            });
 
         let n = selected.len();
         if ui::primary_button(ui, t("Elimina selezionati"), self.action_enabled() && n > 0).clicked() {

@@ -37,10 +37,7 @@ pub fn read_boot_blame() -> (String, Vec<BootService>) {
     if let Ok(res) = out {
         let s = String::from_utf8_lossy(&res.stdout);
         for line in s.lines() {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 2 {
-                let duration_str = parts[0].to_string();
-                let name = parts[1..].join(" ");
+            if let Some((duration_str, name)) = split_blame_line(line) {
                 let duration_ms = parse_duration_to_ms(&duration_str);
                 list.push(BootService {
                     name,
@@ -54,15 +51,67 @@ pub fn read_boot_blame() -> (String, Vec<BootService>) {
     (total_summary, list)
 }
 
+/// Converte un singolo termine di durata di `systemd-analyze` ("1.5s", "300ms",
+/// "2min", "1h"...) in millisecondi; `None` se non è una durata.
+fn duration_token_ms(tok: &str) -> Option<f64> {
+    let tok = tok.trim();
+    let end = tok.find(|c: char| !(c.is_ascii_digit() || c == '.'))?;
+    if end == 0 {
+        return None;
+    }
+    let value: f64 = tok[..end].parse().ok()?;
+    let factor = match &tok[end..] {
+        "us" => 0.001,
+        "ms" => 1.0,
+        "s" => 1_000.0,
+        "min" => 60_000.0,
+        "h" => 3_600_000.0,
+        "d" => 86_400_000.0,
+        _ => return None,
+    };
+    Some(value * factor)
+}
+
+/// Somma tutti i termini di una durata, anche composta (es. "1min 2.345s").
 fn parse_duration_to_ms(s: &str) -> u64 {
-    let s = s.trim();
-    if s.ends_with("ms") {
-        s.trim_end_matches("ms").parse().unwrap_or(0)
-    } else if s.ends_with('s') {
-        let sec_str = s.trim_end_matches('s');
-        (sec_str.parse::<f64>().unwrap_or(0.0) * 1000.0) as u64
+    s.split_whitespace()
+        .map(|tok| duration_token_ms(tok).unwrap_or(0.0))
+        .sum::<f64>() as u64
+}
+
+/// Separa una riga di `systemd-analyze blame` in (durata, nome unità).
+/// Le durate oltre un minuto hanno più termini ("1min 2.345s foo.service").
+fn split_blame_line(line: &str) -> Option<(String, String)> {
+    let mut duration: Vec<&str> = Vec::new();
+    let mut name: Vec<&str> = Vec::new();
+    for tok in line.split_whitespace() {
+        if name.is_empty() && duration_token_ms(tok).is_some() {
+            duration.push(tok);
+        } else {
+            name.push(tok);
+        }
+    }
+    if duration.is_empty() || name.is_empty() {
+        None
     } else {
-        0
+        Some((duration.join(" "), name.join(" ")))
+    }
+}
+
+/// Nome file sicuro ricavato dal nome digitato: solo lettere, cifre, `-` e `_`,
+/// così `/`, `..` o altri caratteri non possono portare fuori da `~/.config/autostart`.
+fn autostart_file_stem(name: &str) -> String {
+    let slug: String = name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let slug = slug.trim_matches('_');
+    if slug.is_empty() {
+        "autostart".to_string()
+    } else {
+        slug.to_string()
     }
 }
 
@@ -401,7 +450,7 @@ impl App {
             return;
         }
 
-        let filename = format!("{}.desktop", self.new_autostart_name.to_lowercase().replace(' ', "_"));
+        let filename = format!("{}.desktop", autostart_file_stem(&self.new_autostart_name));
         let file_path = autostart_dir.join(filename);
 
         let delay: u32 = self.new_autostart_delay.trim().parse().unwrap_or(0);
@@ -517,5 +566,29 @@ mod tests {
         let (command, delay) = parse_autostart_exec("sleep 7 && /usr/bin/foo");
         assert_eq!(delay, 7);
         assert_eq!(command, "/usr/bin/foo");
+    }
+}
+
+#[cfg(test)]
+mod regressioni_avvio {
+    use super::*;
+
+    #[test]
+    fn blame_con_durate_composte_mantiene_nome_e_tempo() {
+        let (d, n) = split_blame_line("1min 2.345s apt-daily.service").unwrap();
+        assert_eq!(d, "1min 2.345s");
+        assert_eq!(n, "apt-daily.service");
+        assert_eq!(parse_duration_to_ms(&d), 62_345);
+        let (d, n) = split_blame_line("  850ms NetworkManager.service").unwrap();
+        assert_eq!((d.as_str(), n.as_str()), ("850ms", "NetworkManager.service"));
+        assert_eq!(parse_duration_to_ms("1.5s"), 1500);
+        assert!(split_blame_line("solo-nome.service").is_none());
+    }
+
+    #[test]
+    fn il_nome_del_file_autostart_non_esce_dalla_cartella() {
+        assert_eq!(autostart_file_stem("../../etc/Mio Programma"), "etc_mio_programma");
+        assert_eq!(autostart_file_stem("   "), "autostart");
+        assert!(!autostart_file_stem("a/b").contains('/'));
     }
 }

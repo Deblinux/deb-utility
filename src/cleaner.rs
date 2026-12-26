@@ -36,15 +36,32 @@ const BROWSER_CACHE: [&str; 4] = [
     ".cache/chromium",
     ".cache/BraveSoftware",
 ];
+const BROWSER_TARGETS: &[(&str, &[&str], &[&str])] = &[
+    ("Firefox", &["firefox", "firefox-bin", "firefox-esr"], &[".mozilla/firefox"]),
+    ("Google Chrome", &["chrome", "google-chrome"], &[".config/google-chrome"]),
+    ("Chromium", &["chromium", "chromium-browser"], &[".config/chromium"]),
+    ("Brave", &["brave", "brave-browser"], &[".config/BraveSoftware/Brave-Browser"]),
+];
 
-const BROWSER_DATA_CMD: &str = "rm -f \
-\"$HOME\"/.mozilla/firefox/*/cookies.sqlite* \
-\"$HOME\"/.config/google-chrome/*/History* \
-\"$HOME\"/.config/google-chrome/*/Cookies* \
-\"$HOME\"/.config/chromium/*/History* \
-\"$HOME\"/.config/chromium/*/Cookies* \
-\"$HOME\"/.config/BraveSoftware/Brave-Browser/*/History* \
-\"$HOME\"/.config/BraveSoftware/Brave-Browser/*/Cookies*";
+fn running_browsers() -> Vec<&'static str> {
+    BROWSER_TARGETS
+        .iter()
+        .filter(|(_, procs, _)| is_browser_running(procs))
+        .map(|(name, _, _)| *name)
+        .collect()
+}
+/// Comando che elimina cookie e cronologia dei browser. Il percorso della home
+/// è quello dell'utente reale (non `$HOME`, che con pkexec vale `/root`).
+fn browser_data_cmd() -> String {
+    let h = crate::util::shq(&home());
+    format!(
+        "rm -f {h}/.mozilla/firefox/*/cookies.sqlite* \\
+         {h}/.config/google-chrome/*/History* {h}/.config/google-chrome/*/Cookies* \\
+         {h}/.config/chromium/*/History* {h}/.config/chromium/*/Cookies* \\
+         {h}/.config/BraveSoftware/Brave-Browser/*/History* \\
+         {h}/.config/BraveSoftware/Brave-Browser/*/Cookies*"
+    )
+}
 
 pub fn items() -> Vec<CleanItem> {
     let mk = |kind, name, desc, selected| CleanItem { kind, name, desc, selected, size: None };
@@ -243,6 +260,23 @@ pub(crate) fn priv_cmd(kind: Kind) -> Option<&'static str> {
     }
 }
 
+/// Unisce i comandi privilegiati in un solo script (una sola richiesta pkexec).
+///
+/// Ogni comando viene eseguito anche se uno precedente è fallito (per esempio
+/// `find -delete` esce con errore se un solo file non è eliminabile) e l'esito
+/// finale è negativo se almeno un comando ha fallito: così un errore non
+/// maschera né blocca le altre pulizie.
+pub(crate) fn privileged_script(cmds: &[&str]) -> String {
+    let mut script = String::from("rc=0\n");
+    for cmd in cmds {
+        script.push_str("{ ");
+        script.push_str(cmd);
+        script.push_str("\n} || rc=1\n");
+    }
+    script.push_str("exit $rc\n");
+    script
+}
+
 pub fn clean_all(kinds: &[Kind]) -> Vec<String> {
     clean_all_with_progress(kinds, |_, _, _| {})
 }
@@ -279,7 +313,7 @@ pub fn clean_all_with_progress_outcome<F: FnMut(usize, usize, &str)>(
         on_progress(done, total, t("Pulizia di sistema in corso..."));
         // `&&`: un comando fallito non deve essere mascherato dall'ultimo della
         // catena (con `;` il risultato era sempre quello dell'ultimo comando).
-        let (ok, out) = run_shell(&privs.join(" && "), true);
+        let (ok, out) = run_shell(&privileged_script(&privs), true);
         if !ok && is_privilege_cancelled(&out) {
             log.push(format!("✘ {}", t("Operazione annullata: autorizzazione di amministratore non concessa.")));
             return CleanReport { lines: log, cancelled: true };
@@ -301,8 +335,19 @@ pub fn clean_all_with_progress_outcome<F: FnMut(usize, usize, &str)>(
                 log.push(format!("✔ Cache dei browser pulita ({e} elementi non rimovibili)"));
             }
             Kind::BrowserData => {
-                let (ok, _) = run_shell(BROWSER_DATA_CMD, false);
-                log.push(format!("{} Cronologia e cookie dei browser", if ok { "✔" } else { "✘" }));
+                let active = running_browsers();
+                if !active.is_empty() {
+                    log.push(format!(
+                        "⚠ Cronologia e cookie saltati: chiudi prima {}",
+                        active.join(", ")
+                    ));
+                } else {
+                    let (ok, _) = run_shell(&browser_data_cmd(), false);
+                    log.push(format!(
+                        "{} Cronologia e cookie dei browser",
+                        if ok { "✔" } else { "✘" }
+                    ));
+                }
             }
             Kind::UserCache => {
                 let e = remove_user_cache_contents(&h.join(".cache"));
@@ -699,4 +744,31 @@ pub fn optimize_browser_databases() -> Vec<String> {
     }
 
     logs
+}
+
+#[cfg(test)]
+mod regressioni_pulizia {
+    use super::*;
+
+    #[test]
+    fn script_privilegiato_esegue_tutti_i_comandi_anche_dopo_un_errore() {
+        let script = privileged_script(&["false", "echo secondo"]);
+        assert!(!script.contains(" && "), "i comandi non devono fermarsi al primo errore");
+        let out = std::process::Command::new("sh").arg("-c").arg(&script).output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("secondo"));
+        assert!(!out.status.success(), "l'esito finale deve segnalare il comando fallito");
+        let ok = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(privileged_script(&["true", "echo ok"]))
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+
+    #[test]
+    fn cronologia_browser_usa_la_home_reale_e_non_la_variabile_home() {
+        let cmd = browser_data_cmd();
+        assert!(!cmd.contains("$HOME"), "con pkexec $HOME vale /root");
+        assert!(cmd.contains(&crate::util::shq(&home())));
+    }
 }

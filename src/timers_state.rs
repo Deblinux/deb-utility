@@ -84,10 +84,12 @@ impl Schedule {
                     .collect();
                 // Un file con include= vuoto è comunque una configurazione
                 // valida: l'utente potrebbe aver deselezionato tutto.
-                if v.trim().is_empty() || v.trim() == "-" {
+             if v.trim().is_empty() || v.trim() == "-" {
                     s.include.clear();
-                } else {
+                } else if !ids.is_empty() {
                     s.include = ids;
+                } else {
+                    eprintln!("avviso: elenco include non valido in schedule, mantengo i predefiniti");
                 }
             }
         }
@@ -480,7 +482,7 @@ pub fn disable_units() -> Result<String, String> {
             errors.push(format!("{unit}: {detail}"));
         }
     }
-    let (_, stop) = util::run_shell(
+    let (stop_ok, stop) = util::run_shell(
         &format!(
             "systemctl --user stop {SERVICE_UNIT} {TIMER_UNIT} {LEGACY_SERVICE_UNIT} {LEGACY_TIMER_UNIT} 2>&1"
         ),
@@ -492,6 +494,14 @@ pub fn disable_units() -> Result<String, String> {
         if !out.ends_with('\n') {
             out.push('\n');
         }
+    }
+    if !stop_ok && !benign_disable_error(stop) {
+        let detail = if stop.is_empty() {
+            t("Operazione terminata con errori")
+        } else {
+            stop
+        };
+        errors.push(format!("stop: {detail}"));
     }
     let (ok, reload) = util::run_shell("systemctl --user daemon-reload 2>&1", false);
     let reload = reload.trim();

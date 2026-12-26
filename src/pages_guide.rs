@@ -142,6 +142,11 @@ const GUIDE: &[(&str, &[Entry])] = &[
                 "",
             ),
             (
+                "Lingua di sistema",
+                "Permette di rilevare il locale attivo, visualizzare quelli già generati e generarne/impostarne uno nuovo (UTF-8) per il sistema. È compatibile con ambienti desktop (GNOME, KDE, XFCE, IceWM, Wayland/X11) e sessioni testuali; l'applicazione completa avviene al nuovo accesso o riavvio. Le modifiche di sistema richiedono autorizzazione amministrativa (pkexec).",
+                "",
+            ),           
+            (
                 "Disco",
                 "Mostra il tipo di ogni disco (SSD, NVMe, HDD, USB). Analisi disco controlla la salute con SMART, File grandi trova i file pesanti e inutilizzati, Spazio disco calcola la dimensione delle cartelle e Stress test mette sotto sforzo CPU e RAM per scoprire instabilità.",
                 "Lo stress test porta il computer al limite: salva il lavoro prima di avviarlo.",

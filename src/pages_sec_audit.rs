@@ -237,10 +237,17 @@ impl App {
                 let user = util::username();
                 let host = sysinfo::System::host_name().unwrap_or_else(|| "linux".into());
                 let comment = format!("{user}@{host}");
+                // Home dell'utente reale: con pkexec `$HOME` varrebbe /root.
+                let ssh_dir = util::shq(&format!("{}/.ssh", util::home()));
+
                 let script = format!(
-                    "mkdir -p -m 700 \"$HOME/.ssh\" && ssh-keygen -t ed25519 -C {} -f \"$HOME/.ssh/id_ed25519\" -N ''",
-                    util::shq(&comment)
+                    "mkdir -p -m 700 {d} && ssh-keygen -t ed25519 -C {c} -f {d}/id_ed25519 -N '' \
+                     && {{ [ \"$(id -u)\" != 0 ] || [ -z {u} ] || chown -- {u}: {d} {d}/id_ed25519 {d}/id_ed25519.pub; }}",
+                    d = ssh_dir,
+                    c = util::shq(&comment),
+                    u = util::shq(&user)
                 );
+
                 self.spawn(ctx, crate::cmd_job("ssh", script, false));
             }
             let agent_active = ssh_agent_active();
