@@ -1,10 +1,12 @@
-# DebUtility 1.2.0
+# DebUtility 1.3.0
 
 Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra laterale scura, dashboard con indicatori circolari, tessere colorate e le schede del Deblinux Toolkit. Multilingua: Italiano, English, Español, Français, Deutsch, Português, Nederlands, Polski, Русский, Українська, Română e Čeština (elenco estendibile in `lang/langs.tsv`).
 
-**Versione corrente:** 1.2.0. **Ultime note di rilascio disponibili:** [DebUtility 1.0.0 — note di rilascio](docs/DebUtility_1.0.0_Note_rilascio.md).
+**Versione corrente:** 1.3.0. **Ultime note di rilascio disponibili:** [DebUtility 1.3.0 — note di rilascio](docs/DebUtility_1.3.0_Note_rilascio.md). Note precedenti: [DebUtility 0.3.0 — note di rilascio](docs/DebUtility_0.3.0_Note_rilascio.md)
 
-**Manuale PDF per principianti (edizione 1.2.0):** [Guida completa a DebUtility v1.0.0](docs/DebUtility_1.0.0_Guida_completa.pdf)
+**Manuale PDF per principianti (edizione 1.3.0):** [Guida completa a DebUtility v1.3.0](docs/DebUtility_1.3.0_Guida_completa.pdf)
+
+**Novità in 5 lingue:** [Rimozione repository, punti di ripristino e blocco del menu laterale](docs/NUOVE_FUNZIONALITA_multilingua.md)
 
 ## Schede
 
@@ -38,7 +40,7 @@ Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra latera
 
 **Spiegazioni per principianti**: ogni scheda importante ha in alto un riquadro blu che spiega in breve a cosa serve e come usarla.
 
-## Coda operazioni, tabelle e layout adattivo (1.2.0)
+## Coda operazioni, tabelle e layout adattivo (0.3.0)
 
 - **Coda FIFO**: le operazioni lunghe (scansioni, pulizie, aggiornamenti APT/Flatpak, rimozioni, ripristini) non vengono più scartate se il programma è occupato: vengono accodate ed eseguite una alla volta, nell'ordine in cui sono state richieste. La coda è limitata a 12 operazioni per evitare accumuli accidentali.
 - **Tabelle principali più usabili**: Processi, App installate, Servizi di sistema e Storico APT hanno filtro rapido con pulsante di svuotamento, contatore compatto `X / Y`, intestazioni ordinabili con indicatore `▲/▼` e ordinamento coerente per tipo (alfabetico case-insensitive, numerico per CPU/RAM/PID, cronologico per data/ora). Dove applicabile, la selezione multipla usa controlli uniformi e azioni in blocco adattive allo spazio disponibile.
@@ -112,9 +114,3 @@ La password di root non viene mai salvata: le operazioni privilegiate passano da
 ## Compatibilità
 
 DebUtility legge configurazione, pianificazione e stato dell'ultima esecuzione anche dai vecchi percorsi `debclean`; al primo salvataggio scrive i nuovi percorsi `debutility`. Le vecchie unità systemd utente `debclean-maint.timer` e `debclean-maint.service` vengono riconosciute e disattivate quando si configura il nuovo timer.
-
-### Aggiornamento compatibilità e log (v1.0.0)
-* **Avvio su MX Linux / sistemi non-systemd:** risolta la validazione dei font all'avvio per evitare il panic `InvalidFont` su ambienti con font non standard.
-* **Fallback dei log senza `journalctl`:** introdotta la catena `Journal → File → Dmesg → None` (`/var/log/syslog`, `/var/log/messages`, `/var/log/kern.log`, `/var/log/daemon.log` e `dmesg`), con etichette dinamiche e report HTML allineati.
-* **Diagnostica, servizi e scorrimento:** distinti gli avvisi attesi su sistemi senza `systemd` (come `org.freedesktop.systemd1` e ACPI), aggiunte azioni rapide per i servizi rilevati nei log e reso scrollabile il riquadro **Possibili soluzioni**.
-* **Traduzioni e verifiche:** allineate tutte le chiavi multilingua e aggiornata la guida interna.
