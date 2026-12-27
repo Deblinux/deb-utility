@@ -672,17 +672,23 @@ fn orphan_configs_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
                             checked += 1;
                             prog.step(checked, total, tf("Verifica di {}", &[&entry.file_name().to_string_lossy()]));
                             if let Ok(name) = entry.file_name().into_string() {
-                                let path = entry.path();
-                                if path.is_dir() {
-                                    let check_script = format!(
-                                        "dpkg -l {name} 2>/dev/null | grep -q '^ii' || command -v {name} >/dev/null 2>&1 || flatpak list --app 2>/dev/null | grep -qi {name}",
-                                        name = util::shq(&name)
-                                    );
-                                    let (installed, _) = util::run_shell(&check_script, false);
-                                    if !installed {
-                                        found.push((path, false)); // PathBuf preservato correttamente
-                                    }
+
+                            let path = entry.path();
+                                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                                    continue;
+                                };
+                                if meta.file_type().is_symlink() || !meta.is_dir() {
+                                    continue;
                                 }
+                                let check_script = format!(
+                                    "dpkg -l {name} 2>/dev/null | grep -q '^ii' || command -v {name} >/dev/null 2>&1 || flatpak list --app 2>/dev/null | grep -qi {name}",
+                                    name = util::shq(&name)
+                                );
+                                let (installed, _) = util::run_shell(&check_script, false);
+                                if !installed {
+                                    found.push((path, false)); // PathBuf preservato correttamente
+                                }
+
                             }
                         }
                     }
@@ -721,10 +727,16 @@ fn orphan_configs_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
                 let job: Job = Box::new(move |ch| {
                     let mut ok_count = 0;
                     for p in &paths {
-                        if std::fs::remove_dir_all(p).is_ok() {
-                            ok_count += 1;
-                        }
+                    let Ok(meta) = std::fs::symlink_metadata(p) else {
+                        continue;
+                    };
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        continue;
                     }
+                    if std::fs::remove_dir_all(p).is_ok() {
+                        ok_count += 1;
+                    }
+                }
                     let _ = ch.send(Msg::Log(format!("✔ Eliminate {ok_count} cartelle di configurazione orfane")));
                     let _ = ch.send(Msg::OrphanConfigs(Vec::new()));
                 });

@@ -115,18 +115,42 @@ pub fn home() -> String {
 
 /// Campo di `getent passwd` per un uid numerico o un nome utente.
 fn passwd_field(account: &str, index: usize) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
     let account = account.trim();
     if account.is_empty() {
         return None;
     }
-    let out = Command::new("getent")
+    let mut child = Command::new("getent")
         .args(["passwd", account])
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
-    if !out.status.success() {
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => return None,
+        }
+    };
+    if !status.success() {
         return None;
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
+
+    let mut stdout = String::new();
+    child.stdout.take()?.read_to_string(&mut stdout).ok()?;
     stdout
         .lines()
         .next()
@@ -271,7 +295,6 @@ pub fn is_privilege_cancelled(output: &str) -> bool {
         "request dismissed",
         "dismissed",
         "not authorized",
-        "permission denied",
         "authentication failed",
         "authentication failure",
         "authentication error",
@@ -1174,7 +1197,6 @@ mod tests {
             "Error executing command as another user: Not authorized"
         ));
         assert!(is_privilege_cancelled("polkit: authentication failed"));
-        assert!(is_privilege_cancelled("Permission denied"));
         assert!(is_privilege_cancelled("Operation cancelled by user"));
     }
 
@@ -1183,6 +1205,8 @@ mod tests {
         assert!(!is_privilege_cancelled(""));
         assert!(!is_privilege_cancelled("E: Unable to locate package foo"));
         assert!(!is_privilege_cancelled("dpkg: error processing archive"));
+        assert!(!is_privilege_cancelled("Permission denied"));
+        assert!(!is_privilege_cancelled("rm: cannot remove '/etc/foo': Permission denied"));
     }
 
     #[test]

@@ -12,6 +12,8 @@ pub struct LocaleState {
     pub has_locale_gen: bool,
     pub reload_pending: bool,
     pub was_busy: bool,
+    pub status_msg: String,
+    pub filter: String,
     /// `true` dopo la prima lettura: evita di rilanciare i comandi a ogni frame
     /// quando il sistema non ha né locale.gen né locale UTF-8 installati.
     pub loaded: bool,
@@ -145,6 +147,8 @@ pub fn read_locale_state() -> LocaleState {
         has_locale_gen,
         reload_pending: false,
         was_busy: false,
+        status_msg: String::new(),
+        filter: String::new(),
         loaded: true,
     }
 }
@@ -190,6 +194,18 @@ fn build_apply_script(locale: &str) -> String {
     )
 }
 
+fn refresh_locale_state_preserving(current: &mut LocaleState, status_prefix: &str) {
+    let filter = std::mem::take(&mut current.filter);
+    let prev_selected = current.selected.clone();
+    let mut fresh = read_locale_state();
+    if fresh.available.contains(&prev_selected) {
+        fresh.selected = prev_selected;
+    }
+    fresh.filter = filter;
+    fresh.status_msg = format!("{status_prefix}: {} locali UTF-8 rilevati", fresh.installed.len());
+    *current = fresh;
+}
+
 impl App {
     pub(crate) fn ui_locale(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui::title(ui, t("Lingua di sistema"));
@@ -204,12 +220,8 @@ impl App {
 
         let busy = !self.action_enabled();
         if self.locale_state.was_busy && !busy && self.locale_state.reload_pending {
-            let prev_selected = self.locale_state.selected.clone();
-            let mut fresh = read_locale_state();
-            if fresh.available.contains(&prev_selected) {
-                fresh.selected = prev_selected;
-            }
-            self.locale_state = fresh;
+            self.locale_state.reload_pending = false;
+            refresh_locale_state_preserving(&mut self.locale_state, "Aggiornato dopo operazione");
         }
         self.locale_state.was_busy = busy;
 
@@ -224,9 +236,18 @@ impl App {
                 ui::pill(ui, label, ui::ACCENT);
 
                 if ui.add_enabled(self.action_enabled(), egui::Button::new(t("Ricarica"))).clicked() {
-                    self.locale_state = read_locale_state();
+                    refresh_locale_state_preserving(&mut self.locale_state, "Aggiornato");
                 }
             });
+
+            if !self.locale_state.status_msg.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(&self.locale_state.status_msg)
+                        .size(12.0)
+                        .color(ui::text_dim()),
+                );
+            }
 
             ui.add_space(4.0);
             ui.label(
@@ -259,14 +280,14 @@ impl App {
                         Box::new(move |ch| {
                             let (ok, out) = util::run_shell(&script, true);
                             if !ok && util::is_privilege_cancelled(&out) {
-                                let _ = ch.send(crate::Msg::Log(
-                                    t("Operazione annullata: autorizzazione di amministratore non concessa.").into(),
-                                ));
+                                let msg = t("Operazione annullata: autorizzazione di amministratore non concessa.").to_string();
+                                let _ = ch.send(crate::Msg::Log(msg));
                                 return;
                             }
                             let mark = if ok { "✔" } else { "✘" };
                             let line = util::tail(out.trim(), 3).replace('\n', " | ");
-                            let _ = ch.send(crate::Msg::Log(format!("{mark} Locale: {line}")));
+                            let summary = format!("{mark} Locale: {line}");
+                            let _ = ch.send(crate::Msg::Log(summary));
                         }),
                     ));
                     ctx.request_repaint();
@@ -276,11 +297,31 @@ impl App {
 
         ui.add_space(4.0);
         ui::card(ui, |ui| {
-            ui.label(egui::RichText::new(t("Locale già generati")).strong());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(t("Locale già generati")).strong());
+                ui.label(format!("({})", self.locale_state.installed.len()));
+            });
             if self.locale_state.installed.is_empty() {
                 ui.label(t("Nessun locale UTF-8 rilevato da locale -a."));
             } else {
-                ui.label(self.locale_state.installed.join(", "));
+                ui.horizontal(|ui| {
+                    ui.label(t("Filtro:"));
+                    ui.text_edit_singleline(&mut self.locale_state.filter);
+                });
+                let q = self.locale_state.filter.trim().to_lowercase();
+                egui::ScrollArea::vertical()
+                    .id_salt("installed_locales_scroll")
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        for loc in self
+                            .locale_state
+                            .installed
+                            .iter()
+                            .filter(|l| q.is_empty() || l.to_lowercase().contains(&q))
+                        {
+                            ui.label(loc);
+                        }
+                    });
             }
         });
 
