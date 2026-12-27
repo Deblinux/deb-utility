@@ -1,11 +1,6 @@
-# DebUtility 1.3.0
+# DebUtility 1.3.2
 
 Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra laterale scura, dashboard con indicatori circolari, tessere colorate e le schede del Deblinux Toolkit. Multilingua: Italiano, English, Español, Français, Deutsch, Português, Nederlands, Polski, Русский, Українська, Română e Čeština (elenco estendibile in `lang/langs.tsv`).
-
-**Versione corrente:** 1.3.0. **Ultime note di rilascio disponibili:** [DebUtility 1.3.0 — note di rilascio](docs/DebUtility_1.3.0_Note_rilascio.md).
-**Manuale PDF per principianti (edizione 1.3.0):** [Guida completa a DebUtility v1.3.0](docs/DebUtility_1.3.0_Guida_completa.pdf)
-
-**Novità in 5 lingue:** [Rimozione repository, punti di ripristino e blocco del menu laterale](docs/NUOVE_FUNZIONALITA_multilingua.md)
 
 ## Schede
 
@@ -38,6 +33,12 @@ Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra latera
 **Sicurezza e dati**: firewall UFW, sicurezza avanzata, backup (con **Punti di ripristino**: elenco snapshot Timeshift e cartelle, selezione singola/multipla, rimozione con conferma e avanzamento), file shredder, log debug, impostazioni (lingua inclusa)
 
 **Spiegazioni per principianti**: ogni scheda importante ha in alto un riquadro blu che spiega in breve a cosa serve e come usarla.
+
+## Novità in 1.3.2
+
+- **Sicurezza dei symlink in Pulizia**: in `src/pages_clean.rs` la scansione (`orphan_configs_card`) e la rimozione usano `symlink_metadata` e `file_type().is_symlink()` per evitare di seguire o eliminare collegamenti simbolici.
+- **Timeout e fallback su `home()` / `passwd_field`**: in `src/util.rs` la lettura tramite `getent` ha un timeout di 2 secondi (con `spawn()`, `try_wait()` e terminazione del processo figlio se bloccato) e fallback più robusti per `HOME` mancante o utente `root`.
+- **Isolamento dei test sulle variabili d'ambiente**: aggiunto `EnvGuard` in `src/test_support.rs` con mutex globale (`OnceLock` + ripristino RAII e recupero da poison) per rendere affidabili i test paralleli.
 
 ## Coda operazioni, tabelle e layout adattivo (0.3.0)
 
