@@ -275,6 +275,8 @@ pub enum Msg {
     DisabledSnaps(Vec<(String, bool)>),
     /// Elenco Snap letto in background: mai una scansione a ogni frame della UI.
     InstalledSnaps(Result<Vec<snap::SnapApp>, String>),
+    /// Esito di `snap refresh --list` (nomi degli snap aggiornabili).
+    SnapUpdates(Result<Vec<String>, String>),
     TelemetryItems(Vec<telemetry::TelemetryItem>),
     Duplicates(Vec<pages_duplicates::DuplicateGroup>),
     Services(Vec<pages_services::SystemdService>),
@@ -765,6 +767,9 @@ pub struct App {
     disabled_snaps: Vec<(String, bool)>,
     /// `None` = non ancora caricato; `Some(Err(..))` = errore di lettura da mostrare.
     installed_snaps: Option<Result<Vec<snap::SnapApp>, String>>,
+    snap_check: snap::SnapCheck,
+    snap_only_updatable: bool,
+    snap_pending: std::collections::HashSet<String>,
     telemetry_items: Vec<telemetry::TelemetryItem>,
     dup_dir: String,
     dup_min_kb: u64,
@@ -971,6 +976,9 @@ impl App {
             config_backups: Vec::new(),
             disabled_snaps: Vec::new(),
             installed_snaps: None,
+            snap_check: snap::SnapCheck::Idle,
+            snap_only_updatable: false,
+            snap_pending: std::collections::HashSet::new(),
             dup_dir: home.clone(),
             dup_min_kb: 100,
             dup_skip_hidden: true,
@@ -2002,7 +2010,8 @@ impl App {
                 Msg::OrphanConfigs(list) => self.orphan_configs = list, 
                 Msg::ConfigBackups(list) => self.config_backups = list,
                 Msg::DisabledSnaps(list) => self.disabled_snaps = list,
-                Msg::InstalledSnaps(result) => self.installed_snaps = Some(result),
+                Msg::InstalledSnaps(result) => self.apply_installed_snaps(result),
+                Msg::SnapUpdates(result) => self.apply_snap_updates(result),
                 Msg::Duplicates(list) => self.dup_groups = list,
                 Msg::Services(list) => {
                     self.svc_selected.retain(|n| list.iter().any(|s| s.name == *n));
@@ -2537,101 +2546,6 @@ impl App {
         });
     }
      
-    fn ui_snaps(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::title(ui, t("Pacchetti Snap"));
-        ui::hint(
-            ui,
-            t("Gestisci i pacchetti Snap installati sul sistema. Puoi aggiornarli o rimuoverli singolarmente."),
-        );
-
-        ui.add_space(3.0);
-        ui.horizontal(|ui| {
-            if ui.add_enabled(self.action_enabled(), egui::Button::new(t("Aggiorna tutti gli Snap"))).clicked() {
-                let job: Job = Box::new(move |ch: &Chan| {
-                    ch.send(Msg::Log("▶ Aggiorno tutti i pacchetti Snap...".into()));
-                    match snap::refresh_snap(None) {
-                        Ok(_) => ch.send(Msg::Log("✔ Aggiornamento Snap completato.".into())),
-                        Err(e) if e == admin_cancel_message() => {
-                            ch.send(Msg::Log(format!("✘ {e}")));
-                        }
-                        Err(e) => ch.send(Msg::Log(format!("✘ Errore aggiornamento Snap: {e}"))),
-                    }
-                    // Rilettura nel job: la UI non scandisce mai a ogni frame.
-                    ch.send(Msg::InstalledSnaps(snap::get_installed_snaps().map_err(|e| e.to_string())));
-                });
-                self.spawn(ctx, job);
-            }
-            if ui.add_enabled(self.action_enabled(), egui::Button::new(t("🔄 Ricarica elenco"))).clicked() {
-                self.spawn(ctx, |ch| {
-                    ch.send(Msg::InstalledSnaps(snap::get_installed_snaps().map_err(|e| e.to_string())));
-                });
-            }
-            if self.busy {
-                ui.spinner();
-            }
-        });
-
-        ui.add_space(5.0);
-
-        ui::card(ui, |ui| {
-            // Clona lo stato: avviare il job di rimozione richiede `&mut self`.
-            let snaps = self.installed_snaps.clone();
-            match snaps {
-                None => {
-                    ui.label(t("Caricamento dell'elenco Snap..."));
-                }
-                Some(Ok(apps)) => {
-                    if apps.is_empty() {
-                        ui.label(t("Nessun pacchetto Snap installato."));
-                    } else {
-                        for app in apps {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(format!("{} (v{})", app.name, app.version))
-                                        .strong()
-                                        .size(15.0),
-                                );
-                                ui.label(
-                                    egui::RichText::new(format!("[{}]", app.publisher))
-                                        .color(ui::text_dim()),
-                                );
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui
-                                        .add_enabled(
-                                            self.action_enabled(),
-                                            egui::Button::new(
-                                                egui::RichText::new(t("Rimuovi")).color(ui::semantic_text(ui::BAD)),
-                                            ),
-                                        )
-                                        .clicked()
-                                    {
-                                        let app_name = app.name.clone();
-                                        let job: Job = Box::new(move |ch: &Chan| {
-                                            ch.send(Msg::Log(format!("▶ Rimuovo lo snap '{}'...", app_name)));
-                                            match snap::remove_snap(&app_name) {
-                                                Ok(_) => ch.send(Msg::Log(format!("✔ Snap '{}' rimosso con successo.", app_name))),
-                                                Err(e) if e == admin_cancel_message() => {
-                                                    ch.send(Msg::Log(format!("✘ {e}")));
-                                                }
-                                                Err(e) => ch.send(Msg::Log(format!("✘ Errore rimozione snap: {e}"))),
-                                            }
-                                            ch.send(Msg::InstalledSnaps(snap::get_installed_snaps().map_err(|e| e.to_string())));
-                                        });
-                                        self.spawn(ctx, job);
-                                    }
-                                });
-                            });
-                            ui.add_space(3.0);
-                        }
-                    }
-                }
-                Some(Err(e)) => {
-                    ui.colored_label(ui::semantic_text(ui::BAD), e);
-                    ui.label(t("Assicurati che snapd sia installato e attivo sul sistema."));
-                }
-            }
-        });
-    }
 }
 #[derive(Clone)]
 pub enum SlowSeverity {
