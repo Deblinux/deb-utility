@@ -1,4 +1,4 @@
-# DebUtility 1.3.2
+# DebUtility 1.3.3
 
 Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra laterale scura, dashboard con indicatori circolari, tessere colorate e le schede del Deblinux Toolkit. Multilingua: Italiano, English, Español, Français, Deutsch, Português, Nederlands, Polski, Русский, Українська, Română e Čeština (elenco estendibile in `lang/langs.tsv`).
 
@@ -32,7 +32,14 @@ Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra latera
 
 **Sicurezza e dati**: firewall UFW, sicurezza avanzata, backup (con **Punti di ripristino**: elenco snapshot Timeshift e cartelle, selezione singola/multipla, rimozione con conferma e avanzamento), file shredder, log debug, impostazioni (lingua inclusa)
 
+**Pacchetti Snap**: elenco degli snap installati, ricerca aggiornamenti, aggiornamento singolo o totale, rimozione e avviso di fallback se `snap`/`snapd` non è installato o non è attivo
+
 **Spiegazioni per principianti**: ogni scheda importante ha in alto un riquadro blu che spiega in breve a cosa serve e come usarla.
+
+## Novità in 1.3.3
+
+- **Modulo Snap e scheda dedicata**: integrazione di `src/snap.rs` con parsing di `snap list` / `snap refresh --list`, validazione dei nomi, riconoscimento di `hold` e `snapd` spento, oltre alla pulizia di `ui_snaps` in `src/main.rs`.
+- **Fallback senza `snapd`**: la scheda **Pacchetti Snap** resta utilizzabile e mostra un avviso chiaro senza blocchi o panic quando `snap` non è installato.
 
 ## Novità in 1.3.2
 
@@ -101,16 +108,4 @@ Per correggerle o aggiungere una lingua:
 
 Non ci sono array o costanti da aggiornare in `src/i18n.rs`: numeri di colonne, nomi e selettore della GUI derivano tutti da `lang/langs.tsv`. Se una frase visibile non viene intercettata dagli schemi di `tools/extract_keys.py`, aggiungila a `lang/extra_keys.txt` (una chiave per riga) e poi esegui di nuovo i due script.
 
-Le frasi senza traduzione vengono mostrate con il testo originale UTF-8. I messaggi di registro e l'output dei comandi di sistema restano nella lingua originale.
-
-## Pacchetti opzionali usati a runtime
-
-`policykit-1` / `pkexec`, `zenity` (selettore di file e cartelle del File shredder), `dmidecode` (marca e tipo della RAM), `mesa-utils` (informazioni OpenGL), `x11-xserver-utils` (xrandr, monitor), `pciutils`, `usbutils`, `smartmontools`, `ufw`, `timeshift`, `flatpak`, `lm-sensors`, `rsync`, `power-profiles-daemon` (risparmio energetico).
-
-## Sicurezza
-
-La password di root non viene mai salvata: le operazioni privilegiate passano da `pkexec` (Polkit). Le operazioni distruttive chiedono sempre conferma.
-
-## Compatibilità
-
-DebUtility legge configurazione, pianificazione e stato dell'ultima esecuzione anche dai vecchi percorsi `debclean`; al primo salvataggio scrive i nuovi percorsi `debutility`. Le vecchie unità systemd utente `debclean-maint.timer` e `debclean-maint.service` vengono riconosciute e disattivate quando si configura il nuovo timer.
+Le frasi senza traduzione vengono mostrate con il testo originale UTF-8. I messaggi di
