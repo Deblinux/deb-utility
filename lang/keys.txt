@@ -247,14 +247,6 @@ Rimuovi revisioni Snap selezionate
 Cartelle di configurazione utente orfane (~/.config)
 Nessuna cartella orfana rilevata in ~/.config.
 Elimina configurazioni orfane selezionate
-Pacchetti Snap
-Gestisci i pacchetti Snap installati sul sistema. Puoi aggiornarli o rimuoverli singolarmente.
-Aggiorna tutti gli Snap
-🔄 Ricarica elenco
-Caricamento dell'elenco Snap...
-Nessun pacchetto Snap installato.
-Rimuovi
-Assicurati che snapd sia installato e attivo sul sistema.
 Uno o più processi stanno impegnando il processore o la coda di esecuzione è satura.
 Controlla i processi attivi se noti micro-blocchi nell'interfaccia.
 Nessuna saturazione del processore rilevata.
@@ -475,6 +467,7 @@ Cronologia e ripristino
 Fixer
 Aggiornamenti
 Pianificatore
+Pacchetti Snap
 Sviluppo & Container
 Info hardware
 Lingua di sistema
@@ -523,8 +516,6 @@ Informazioni
 ✔ Pulizia revisioni Snap completata.
 ✘ Pulizia revisioni Snap non riuscita (autorizzazione negata o errore di snap).
 ▶ Rimozione cartelle orfane in ~/.config...
-▶ Aggiorno tutti i pacchetti Snap...
-✔ Aggiornamento Snap completato.
 ▶ Eseguo diagnostica rallentamenti in corso...
 ✔ Diagnostica rallentamenti completata.
 ▶ Generazione del report diagnostico in corso...
@@ -645,6 +636,7 @@ Filtra:
 Pulisci
 Nessuna voce di avvio automatico trovata.
 Nessuna voce corrisponde al filtro.
+🔄 Ricarica elenco
 Abilitato
 Disabilitato
 Errore avvio automatico
@@ -940,6 +932,7 @@ Genera e imposta
 Impostare il locale di sistema
 Locale già generati
 Nessun locale UTF-8 rilevato da locale -a.
+Filtro:
 ✘ Nessuna cartella utente disponibile per i lanciatori.
 Editor Menu Applicazioni e Window Manager
 Gestisce i lanciatori XDG e rigenera i menu testuali per IceWM, JWM, Openbox e Fluxbox: nascondi o mostra una voce vale su MATE, KDE, Cinnamon, LXQt, LXDE, XFCE e qualsiasi window manager.
@@ -1122,7 +1115,6 @@ Monitor Connessioni Attive (TCP/UDP)
 Visualizza le socket TCP/UDP attive in ascolto o connesse e il relativo processo/programma per individuare comunicazioni di rete inattese.
 🔄 Aggiorna connessioni
 sconosciuto / permessi limitati
-Filtro:
 Nessuna connessione caricata o corrispondente al filtro. Premi 'Aggiorna connessioni'.
 Socket visualizzate
 Proto
@@ -1235,6 +1227,7 @@ Nessun pacchetto trovato con i filtri attuali.
 ● Inst.
 ○ Disp.
 Installa
+Rimuovi
 Purga
 Dettagli pacchetto (clicca un nome sopra) e Log APT
 Vuoi installare il pacchetto '{}'?
@@ -1419,6 +1412,7 @@ Sintassi fstab non valida! {}
 Errore creazione file temporaneo: {}
 Errore scrittura file temporaneo: {}
 Impossibile validare fstab (mount non disponibile): {}
+Errore esecuzione salvataggio: {}
 Errore esecuzione pkexec: {}
 Font (Caratteri)
 Icone
@@ -1608,6 +1602,7 @@ Cartella snapshot
 Rilevamento di Timeshift...
 Ricerca delle cartelle snapshot...
 Lettura dell'elenco Timeshift...
+Timeshift non accessibile senza privilegi: uso le cartelle trovate
 Scansione snapshot: {} ({}/{})
 Saltato ora perché un browser è aperto
 Riparazione pacchetti e dipendenze
@@ -1651,6 +1646,24 @@ Elenca tutte le porte di rete aperte sul computer e i relativi programmi associa
 Snap non è installato sul sistema.
 Impossibile eseguire il comando snap.
 Il servizio snapd non è attivo sul sistema.
+Tempo scaduto: lo store Snap non risponde.
+Nome del pacchetto Snap non valido.
+Gestisci i pacchetti Snap installati sul sistema. Puoi aggiornarli o rimuoverli singolarmente.
+Aggiorna tutti gli Snap
+Controllo aggiornamenti Snap in corso...
+Solo aggiornabili
+Tutti gli Snap sono aggiornati.
+Caricamento dell'elenco Snap...
+Nessun pacchetto Snap installato.
+Aggiornabile
+Bloccato (hold)
+Aggiornamenti automatici sospesi (hold): l'aggiornamento manuale resta possibile.
+Operazione in coda o in esecuzione per questo pacchetto.
+Assicurati che snapd sia installato e attivo sul sistema.
+Controllo aggiornamenti non riuscito: {}
+Aggiornamenti Snap disponibili: {}
+Revisione: {} -> {}
+▶ Aggiorno tutti i pacchetti Snap...
 Memoria RAM esaurita: il sistema ha chiuso dei programmi
 Il kernel ha attivato l'OOM Killer. Ottimizziamo la swappiness e liberiamo la cache.
 Ottimizza RAM e Swappiness
@@ -1940,8 +1953,8 @@ Le correzioni modificano pacchetti e servizi: leggi il problema prima di applica
 Controlla se ci sono aggiornamenti per i pacchetti APT (il sistema Debian e i suoi programmi) e per le app Flatpak. Puoi aggiornare solo APT, solo Flatpak o tutto con un clic.
 Durante l'aggiornamento non spegnere il computer: alla fine potrebbe servire un riavvio.
 Analizza il registro di sistema (/var/log/apt/history.log) per mostrare l'elenco cronologico di tutte le transazioni APT eseguite. Puoi filtrare rapidamente per data, comando o pacchetti, ordinare per data/ora o comando e vedere il contatore «X / Y» delle transazioni visibili. Per ogni operazione visualizza data, comando esatto, pacchetti toccati e l'eventuale annullamento.
-Gestisci i pacchetti Snap installati sul sistema. Puoi visualizzare l'elenco dei pacchetti con le relative versioni ed editori, aggiornarli tutti contemporaneamente o rimuovere singolarmente quelli non necessari.
-La rimozione richiede i privilegi di amministratore e l'esecuzione del demone snapd sul sistema.
+Gestisci i pacchetti Snap installati sul sistema. Puoi visualizzare l'elenco con versione ed editore, avviare «Cerca aggiornamenti» e attivare «Solo aggiornabili» per vedere solo gli snap con un aggiornamento disponibile. Per questi la riga mostra la versione attuale -> nuova versione e, se lo store la indica, il peso dello scaricamento; passando il puntatore sul nome compare la revisione attuale -> nuova revisione. Se un dato non è disponibile resta visualizzata solo la versione installata, senza valori fittizi.
+Se snapd non è attivo o lo store non risponde, il controllo mostra un avviso e nessun pacchetto resta segnalato come aggiornabile: riprova con «Cerca aggiornamenti» o «🔄 Ricarica elenco». Gli snap in «Bloccato (hold)» hanno gli aggiornamenti automatici sospesi, ma l'aggiornamento manuale resta possibile. Aggiornamento e rimozione richiedono i privilegi di amministratore tramite pkexec e il demone snapd attivo; l'annullamento della finestra di autorizzazione lascia il sistema invariato.
 Analizza Docker/Podman e gli strumenti di sviluppo (Rust/Cargo, Node.js, Python). Mostra immagini e container inutilizzati, cartelle target/ e node_modules inattive e cache dei gestori di pacchetti, con dimensione e data dell'ultima modifica. Spunta gli elementi da eliminare e premi «Pulisci selezionati».
 Le cartelle target/ e node_modules sono deselezionate di default: ricostruirle può richiedere tempo. Il prune dei container rimuove definitivamente immagini e volumi orfani.
 Sei schede: Info (sistema, memoria, dischi, rete), Hardware e rete (processore, scheda madre, modelli dei dischi, gateway), Memoria RAM (marca, tipo e velocità di ogni modulo), Scheda video (modello, driver, memoria video, monitor), Tutti i componenti (elenco completo del computer) e About. Serve a sapere esattamente che computer hai.
