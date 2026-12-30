@@ -274,9 +274,9 @@ pub enum Msg {
     ConfigBackups(Vec<(std::path::PathBuf, bool)>),
     DisabledSnaps(Vec<(String, bool)>),
     /// Elenco Snap letto in background: mai una scansione a ogni frame della UI.
-    InstalledSnaps(Result<Vec<snap::SnapApp>, String>),
-    /// Esito di `snap refresh --list` (nomi degli snap aggiornabili).
-    SnapUpdates(Result<Vec<String>, String>),
+    InstalledSnaps(Result<Vec<snap::SnapApp>, snap::SnapError>),
+    /// Esito di `snap refresh --list` (dettagli degli snap aggiornabili).
+    SnapUpdates(Result<Vec<snap::SnapUpdateInfo>, snap::SnapError>),
     TelemetryItems(Vec<telemetry::TelemetryItem>),
     Duplicates(Vec<pages_duplicates::DuplicateGroup>),
     Services(Vec<pages_services::SystemdService>),
@@ -766,7 +766,7 @@ pub struct App {
     config_backups: Vec<(std::path::PathBuf, bool)>,
     disabled_snaps: Vec<(String, bool)>,
     /// `None` = non ancora caricato; `Some(Err(..))` = errore di lettura da mostrare.
-    installed_snaps: Option<Result<Vec<snap::SnapApp>, String>>,
+    installed_snaps: Option<Result<Vec<snap::SnapApp>, snap::SnapError>>,
     snap_check: snap::SnapCheck,
     snap_only_updatable: bool,
     snap_pending: std::collections::HashSet<String>,
@@ -1093,7 +1093,7 @@ impl App {
             ch.send(Msg::Checks(health::run_checks()));
             prog.status(t("Test della connessione di rete..."));
             ch.send(Msg::Net(pages_sys::net_test()));
-            ch.send(Msg::InstalledSnaps(snap::get_installed_snaps().map_err(|e| e.to_string())));
+            ch.send(Msg::InstalledSnaps(snap::get_installed_snaps()));
             // Conteggio APT noto anche alla tray fin dall'avvio; Flatpak resta
             // al controllo periodico della tray finché non viene cercato qui.
             ch.send(Msg::UpdApt(pages_update::read_apt_upgradable(), false));

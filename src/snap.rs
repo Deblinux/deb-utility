@@ -9,6 +9,16 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Dettagli di un aggiornamento disponibile letti da `snap refresh --list`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapUpdateInfo {
+    pub name: String,
+    pub version: String,
+    pub revision: String,
+    /// Peso dell'aggiornamento (`""` se non indicato o `-`).
+    pub size: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapApp {
     pub name: String,
@@ -17,8 +27,43 @@ pub struct SnapApp {
     pub publisher: String,
     /// `true` se `snap refresh --list` segnala un aggiornamento disponibile.
     pub update_available: bool,
+    /// Versione proposta dallo store, se nota.
+    pub update_version: Option<String>,
+    /// Revisione proposta dallo store, se nota.
+    pub update_revision: Option<String>,
+    /// Peso dell'aggiornamento, se noto.
+    pub update_size: Option<String>,
     /// `true` se lo snap è in hold (aggiornamenti automatici sospesi).
     pub held: bool,
+}
+
+/// Errore memorizzato come chiave/flag non tradotta: `t(...)` viene chiamato
+/// solo al momento del disegno, così un cambio lingua aggiorna il messaggio
+/// senza dover ricaricare l'elenco.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnapError {
+    NotInstalled,
+    CannotRun,
+    SnapdDown,
+    StoreTimeout,
+    /// Primo rigo non vuoto di stderr restituito da `snap refresh --list`.
+    StoreFailed(String),
+}
+
+impl SnapError {
+    /// Traduce l'errore al momento del rendering della scheda.
+    pub(crate) fn render(&self) -> String {
+        match self {
+            Self::NotInstalled => t("Snap non è installato sul sistema.").to_string(),
+            Self::CannotRun => t("Impossibile eseguire il comando snap.").to_string(),
+            Self::SnapdDown => t("Il servizio snapd non è attivo sul sistema.").to_string(),
+            Self::StoreTimeout => tf(
+                "Controllo aggiornamenti non riuscito: {}",
+                &[&t("Tempo scaduto: lo store Snap non risponde.")],
+            ),
+            Self::StoreFailed(detail) => tf("Controllo aggiornamenti non riuscito: {}", &[detail]),
+        }
+    }
 }
 
 /// Stato del controllo aggiornamenti: serve a eseguirlo una sola volta
@@ -29,7 +74,7 @@ pub enum SnapCheck {
     Idle,
     Running,
     Done,
-    Failed(String),
+    Failed(SnapError),
 }
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -127,33 +172,67 @@ pub(crate) fn parse_snap_list(stdout: &str) -> Vec<SnapApp> {
             revision: p[2].to_string(),
             publisher: publisher.to_string(),
             update_available: false,
+            update_version: None,
+            update_revision: None,
+            update_size: None,
             held: notes.split(',').any(|n| n.trim() == "held"),
         });
     }
     apps
 }
 
-/// Nomi degli snap aggiornabili da `snap refresh --list` (prima colonna).
-pub(crate) fn parse_refresh_list(stdout: &str) -> Vec<String> {
+/// Aggiornamenti disponibili da `snap refresh --list` (Name Version Rev Size
+/// Publisher Notes). Righe incomplete o intestazione vengono ignorate.
+pub(crate) fn parse_refresh_list(stdout: &str) -> Vec<SnapUpdateInfo> {
     stdout
         .lines()
-        .filter_map(|l| l.split_whitespace().next())
-        .filter(|n| *n != "Name" && is_valid_snap_name(n))
-        .map(str::to_string)
+        .filter_map(|l| {
+            let p: Vec<&str> = l.split_whitespace().collect();
+            if p.len() < 4 || p[0] == "Name" || !is_valid_snap_name(p[0]) {
+                return None;
+            }
+            Some(SnapUpdateInfo {
+                name: p[0].to_string(),
+                version: p[1].to_string(),
+                revision: p[2].to_string(),
+                size: if p[3] == "-" { String::new() } else { p[3].to_string() },
+            })
+        })
         .collect()
 }
 
-/// Segna gli snap aggiornabili; tutti gli altri risultano aggiornati.
-pub(crate) fn mark_updates(apps: &mut [SnapApp], updatable: &[String]) {
+/// Segna gli snap aggiornabili e conserva versione, revisione e peso proposti;
+/// tutti gli altri risultano aggiornati.
+pub(crate) fn mark_updates(apps: &mut [SnapApp], updatable: &[SnapUpdateInfo]) {
     for a in apps.iter_mut() {
-        a.update_available = updatable.iter().any(|n| n == &a.name);
+        match updatable.iter().find(|u| u.name == a.name) {
+            Some(u) => {
+                a.update_available = true;
+                a.update_version = Some(u.version.clone());
+                a.update_revision = Some(u.revision.clone());
+                a.update_size = (!u.size.is_empty()).then(|| u.size.clone());
+            }
+            None => {
+                a.update_available = false;
+                a.update_version = None;
+                a.update_revision = None;
+                a.update_size = None;
+            }
+        }
     }
 }
 
-/// Conserva i flag di aggiornamento già noti quando l'elenco viene riletto.
+/// Conserva i dati di aggiornamento già noti quando l'elenco viene riletto.
 pub(crate) fn carry_over(old: &[SnapApp], new: &mut [SnapApp]) {
     for a in new.iter_mut() {
-        a.update_available = old.iter().any(|o| o.name == a.name && o.update_available);
+        if let Some(o) = old.iter().find(|o| o.name == a.name && o.update_available) {
+            a.update_available = true;
+            a.update_version = o.update_version.clone();
+            a.update_revision = o.update_revision.clone();
+            a.update_size = o.update_size.clone();
+        } else {
+            a.update_available = false;
+        }
     }
 }
 
@@ -163,28 +242,25 @@ fn snapd_down(stderr: &str) -> bool {
 }
 
 /// Restituisce l'elenco dei pacchetti Snap installati sul sistema.
-pub fn get_installed_snaps() -> Result<Vec<SnapApp>, &'static str> {
+pub fn get_installed_snaps() -> Result<Vec<SnapApp>, SnapError> {
     match run_snap(&["list"], LIST_TIMEOUT) {
-        Err(RunError::NotFound) => Err(t("Snap non è installato sul sistema.")),
-        Err(_) => Err(t("Impossibile eseguire il comando snap.")),
-        Ok(c) if !c.ok => Err(t("Il servizio snapd non è attivo sul sistema.")),
+        Err(RunError::NotFound) => Err(SnapError::NotInstalled),
+        Err(_) => Err(SnapError::CannotRun),
+        Ok(c) if !c.ok => Err(SnapError::SnapdDown),
         Ok(c) => Ok(parse_snap_list(&c.stdout)),
     }
 }
 
 /// Interroga lo store (`snap refresh --list`): da chiamare solo in un thread di lavoro.
-pub fn get_refresh_list() -> Result<Vec<String>, String> {
+pub fn get_refresh_list() -> Result<Vec<SnapUpdateInfo>, SnapError> {
     match run_snap(&["refresh", "--list"], REFRESH_LIST_TIMEOUT) {
-        Err(RunError::NotFound) => Err(t("Snap non è installato sul sistema.").to_string()),
-        Err(RunError::Timeout) => Err(tf(
-            "Controllo aggiornamenti non riuscito: {}",
-            &[&t("Tempo scaduto: lo store Snap non risponde.")],
-        )),
-        Err(RunError::Failed) => Err(t("Impossibile eseguire il comando snap.").to_string()),
-        Ok(c) if !c.ok && snapd_down(&c.stderr) => Err(t("Il servizio snapd non è attivo sul sistema.").to_string()),
+        Err(RunError::NotFound) => Err(SnapError::NotInstalled),
+        Err(RunError::Timeout) => Err(SnapError::StoreTimeout),
+        Err(RunError::Failed) => Err(SnapError::CannotRun),
+        Ok(c) if !c.ok && snapd_down(&c.stderr) => Err(SnapError::SnapdDown),
         Ok(c) if !c.ok => {
             let first = c.stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("snap").trim().to_string();
-            Err(tf("Controllo aggiornamenti non riuscito: {}", &[&first]))
+            Err(SnapError::StoreFailed(first))
         }
         Ok(c) => Ok(parse_refresh_list(&c.stdout)),
     }
@@ -232,7 +308,7 @@ fn pkg_refresh(args: &[&str]) -> Result<(), String> {
 
 /// Rilegge elenco e aggiornamenti a fine job (la UI non scandisce mai da sola).
 fn reload(ch: &Chan) {
-    ch.send(Msg::InstalledSnaps(get_installed_snaps().map_err(|e| e.to_string())));
+    ch.send(Msg::InstalledSnaps(get_installed_snaps()));
     ch.send(Msg::SnapUpdates(get_refresh_list()));
 }
 
@@ -281,7 +357,7 @@ enum Action {
 
 impl App {
     /// Applica l'elenco riletto conservando i flag di aggiornamento già noti.
-    pub(crate) fn apply_installed_snaps(&mut self, result: Result<Vec<SnapApp>, String>) {
+    pub(crate) fn apply_installed_snaps(&mut self, result: Result<Vec<SnapApp>, SnapError>) {
         self.installed_snaps = Some(match result {
             Ok(mut new) => {
                 if let Some(Ok(old)) = &self.installed_snaps {
@@ -295,7 +371,7 @@ impl App {
 
     /// Applica l'esito di `snap refresh --list`; in caso di errore nessun
     /// pacchetto resta evidenziato come aggiornabile (lo stato non è noto).
-    pub(crate) fn apply_snap_updates(&mut self, result: Result<Vec<String>, String>) {
+    pub(crate) fn apply_snap_updates(&mut self, result: Result<Vec<SnapUpdateInfo>, SnapError>) {
         let names = result.as_ref().map(|v| v.as_slice()).unwrap_or(&[]);
         if let Some(Ok(apps)) = &mut self.installed_snaps {
             mark_updates(apps, names);
@@ -364,7 +440,7 @@ impl App {
                 ui.label(egui::RichText::new(t("Tutti gli Snap sono aggiornati.")).color(ui::text_dim()));
             }
             SnapCheck::Failed(e) => {
-                ui.colored_label(ui::semantic_text(ui::WARN), e.as_str());
+                ui.colored_label(ui::semantic_text(ui::WARN), e.render().as_str());
             }
             SnapCheck::Idle => {}
         }
@@ -385,8 +461,18 @@ impl App {
                     let pending = busy_row(&self.snap_pending, &app.name);
                     let enabled = self.action_enabled() && !pending;
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("{} (v{})", app.name, app.version)).strong().size(15.0));
+                        let title = match app.update_version.as_deref() {
+                            Some(new_version) => format!("{} (v{} -> v{})", app.name, app.version, new_version),
+                            None => format!("{} (v{})", app.name, app.version),
+                        };
+                        let title = ui.label(egui::RichText::new(title).strong().size(15.0));
+                        if let Some(new_rev) = app.update_revision.as_deref() {
+                            let _ = title.on_hover_text(tf("Revisione: {} -> {}", &[&app.revision, &new_rev]));
+                        }
                         ui.label(egui::RichText::new(format!("[{}]", app.publisher)).color(ui::text_dim()));
+                        if let Some(size) = app.update_size.as_deref() {
+                            ui.label(egui::RichText::new(size).color(ui::text_dim()));
+                        }
                         if app.update_available {
                             ui.label(egui::RichText::new(t("Aggiornabile")).strong().color(ui::semantic_text(ui::WARN)));
                         }
@@ -421,14 +507,14 @@ impl App {
                 }
             }
             Some(Err(e)) => {
-                ui.colored_label(ui::semantic_text(ui::BAD), e);
+                ui.colored_label(ui::semantic_text(ui::BAD), e.render());
                 ui.label(t("Assicurati che snapd sia installato e attivo sul sistema."));
             }
         });
 
         match action {
             Some(Action::UpdateAll) => self.spawn(ctx, update_all_job()),
-            Some(Action::Reload) => self.spawn(ctx, |ch| reload(ch)),
+            Some(Action::Reload) => self.spawn(ctx, reload),
             Some(Action::CheckUpdates) => self.start_snap_check(ctx),
             Some(Action::UpdateOne(name)) => {
                 self.snap_pending.insert(name.clone());
@@ -465,8 +551,27 @@ broken  1.0\n";
     #[test]
     fn refresh_list_vuoto_o_con_intestazione() {
         assert!(parse_refresh_list("").is_empty());
-        let out = "Name  Version  Rev  Size  Publisher  Notes\nfirefox 122.0 3700 250MB mozilla** -\n";
-        assert_eq!(parse_refresh_list(out), vec!["firefox".to_string()]);
+        let out = "Name  Version  Rev  Size  Publisher  Notes\n\
+firefox 122.0 3700 250MB mozilla** -\n\
+core22 20240201 1044 - canonical** base\n\
+broken 1.0\n";
+        assert_eq!(
+            parse_refresh_list(out),
+            vec![
+                SnapUpdateInfo {
+                    name: "firefox".into(),
+                    version: "122.0".into(),
+                    revision: "3700".into(),
+                    size: "250MB".into(),
+                },
+                SnapUpdateInfo {
+                    name: "core22".into(),
+                    version: "20240201".into(),
+                    revision: "1044".into(),
+                    size: String::new(),
+                },
+            ]
+        );
     }
 
     #[test]
@@ -482,13 +587,26 @@ broken  1.0\n";
     #[test]
     fn flag_di_aggiornamento_segnati_e_conservati() {
         let mut apps = parse_snap_list(LIST);
-        mark_updates(&mut apps, &["firefox".to_string()]);
+        let updates = parse_refresh_list(
+            "Name  Version  Rev  Size  Publisher  Notes\nfirefox 122.0 3700 250MB mozilla** -\n",
+        );
+        mark_updates(&mut apps, &updates);
         assert!(!apps[0].update_available && apps[1].update_available);
+        assert_eq!(apps[1].update_version.as_deref(), Some("122.0"));
+        assert_eq!(apps[1].update_revision.as_deref(), Some("3700"));
+        assert_eq!(apps[1].update_size.as_deref(), Some("250MB"));
+
         let mut fresh = parse_snap_list(LIST);
         carry_over(&apps, &mut fresh);
         assert!(fresh[1].update_available);
+        assert_eq!(fresh[1].update_version.as_deref(), Some("122.0"));
+        assert_eq!(fresh[1].update_revision.as_deref(), Some("3700"));
+        assert_eq!(fresh[1].update_size.as_deref(), Some("250MB"));
+
         mark_updates(&mut fresh, &[]);
-        assert!(fresh.iter().all(|a| !a.update_available));
+        assert!(fresh.iter().all(|a| {
+            !a.update_available && a.update_version.is_none() && a.update_revision.is_none() && a.update_size.is_none()
+        }));
     }
 
     #[test]

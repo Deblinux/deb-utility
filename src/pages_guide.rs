@@ -123,8 +123,8 @@ const GUIDE: &[(&str, &[Entry])] = &[
             ),
             (
                 "Pacchetti Snap",
-                "Gestisci i pacchetti Snap installati sul sistema. Puoi visualizzare l'elenco dei pacchetti con le relative versioni ed editori, aggiornarli tutti contemporaneamente o rimuovere singolarmente quelli non necessari.",
-                "La rimozione richiede i privilegi di amministratore e l'esecuzione del demone snapd sul sistema.",
+                "Gestisci i pacchetti Snap installati sul sistema. Puoi visualizzare l'elenco con versione ed editore, avviare «Cerca aggiornamenti» e attivare «Solo aggiornabili» per vedere solo gli snap con un aggiornamento disponibile. Per questi la riga mostra la versione attuale -> nuova versione e, se lo store la indica, il peso dello scaricamento; passando il puntatore sul nome compare la revisione attuale -> nuova revisione. Se un dato non è disponibile resta visualizzata solo la versione installata, senza valori fittizi.",
+                "Se snapd non è attivo o lo store non risponde, il controllo mostra un avviso e nessun pacchetto resta segnalato come aggiornabile: riprova con «Cerca aggiornamenti» o «🔄 Ricarica elenco». Gli snap in «Bloccato (hold)» hanno gli aggiornamenti automatici sospesi, ma l'aggiornamento manuale resta possibile. Aggiornamento e rimozione richiedono i privilegi di amministratore tramite pkexec e il demone snapd attivo; l'annullamento della finestra di autorizzazione lascia il sistema invariato.",
             ),
             (
                 "Sviluppo & Container",
