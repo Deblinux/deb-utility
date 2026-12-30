@@ -1,4 +1,4 @@
-# DebUtility 1.3.3
+# DebUtility 1.3.4
 
 Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra laterale scura, dashboard con indicatori circolari, tessere colorate e le schede del Deblinux Toolkit. Multilingua: Italiano, English, Español, Français, Deutsch, Português, Nederlands, Polski, Русский, Українська, Română e Čeština (elenco estendibile in `lang/langs.tsv`).
 
@@ -32,9 +32,15 @@ Clone di Stacer in Rust per Debian, con interfaccia grafica (egui): barra latera
 
 **Sicurezza e dati**: firewall UFW, sicurezza avanzata, backup (con **Punti di ripristino**: elenco snapshot Timeshift e cartelle, selezione singola/multipla, rimozione con conferma e avanzamento), file shredder, log debug, impostazioni (lingua inclusa)
 
-**Pacchetti Snap**: elenco degli snap installati, ricerca aggiornamenti, aggiornamento singolo o totale, rimozione e avviso di fallback se `snap`/`snapd` non è installato o non è attivo
+**Pacchetti Snap**: elenco degli snap installati, ricerca aggiornamenti (`vOLD -> vNEW`, peso quando disponibile e revisione all'hover), aggiornamento singolo o totale, rimozione, gestione di `hold` e avviso di fallback se `snap`/`snapd`/`pkexec` non è disponibile
 
 **Spiegazioni per principianti**: ogni scheda importante ha in alto un riquadro blu che spiega in breve a cosa serve e come usarla.
+
+## Novità in 1.3.4
+
+- **Pacchetti Snap**: rifinitura della scheda dedicata con indicazione degli aggiornamenti (`vOLD -> vNEW`), peso (quando disponibile), revisione all'hover, gestione di `hold` e fallback senza `snapd`/`pkexec`.
+- **Hot-reload errori e traduzioni**: aggiornamento immediato dei messaggi al cambio lingua e allineamento delle chiavi multilingua.
+- **Documentazione**: guida PDF aggiornata a `DebUtility_1.3.4_Guida_completa.pdf` e note di rilascio allineate.
 
 ## Novità in 1.3.3
 
@@ -69,7 +75,7 @@ Queste funzioni sono descritte anche nella guida interna dell'applicazione e nel
 
 **Chiusura**: premendo la X in alto a destra il programma chiede conferma e, se c'è un'operazione in corso (pulizia, aggiornamento...), avvisa prima di chiudere.
 
-**Guida**: spiega in linguaggio semplice tutte le funzioni di DebUtility, con avvertenze e ricerca. Per aggiungere o modificare un testo della guida vedi `src/pages_guide.rs`, poi rigenera le traduzioni come descritto sotto
+**Guida**: spiega in linguaggio semplice tutte le funzioni di DebUtility, con avvertenze e ricerca. Per aggiungere o modificare un testo della guida vedi `src/pages_guide.rs`, poi rigenera le traduzioni come descritto sotto.
 
 ## Compilare
 
@@ -95,17 +101,4 @@ All'avvio DebUtility rileva la lingua da `LC_ALL` / `LC_MESSAGES` / `LANGUAGE` /
 
 L'elenco autorevole delle lingue è `lang/langs.tsv` (`codice<TAB>nome mostrato`, prima riga = lingua originale delle chiavi). Le traduzioni incorporate stanno in `lang/strings.tsv`, generato da `lang/strings.src` nello stesso ordine. I font di sistema per i caratteri non latini vengono aggiunti automaticamente all'avvio (`src/fonts.rs`), con fontconfig e fallback per Debian.
 
-Oltre alle sei lingue originarie (Italiano, English, Español, Français, Deutsch, Português) sono disponibili Nederlands (`nl`), Polski (`pl`), Русский (`ru`) e Українська (`uk`), insieme a Română (`ro`) e Čeština (`cs`): tutte le 12 lingue hanno le 1.853 voci tradotte, senza modificare il numero di righe. `python3 tools/build_strings.py` riporta `COLONNE ERRATE: 0`, nessuna traduzione mancante e nessun segnaposto diverso; il controllo confronta tutti i token tra parentesi graffe (`{}`, `{0}`, `{name}`, ecc.). Le voci presenti solo in `lang/strings.src` e non più usate vengono segnalate ma non scritte in `lang/strings.tsv`.
-
-Per correggerle o aggiungere una lingua:
-
-1. aggiungi una riga in `lang/langs.tsv`, per esempio `pt_BR<TAB>Português (Brasil)`;
-2. aggiungi la colonna corrispondente in `lang/strings.src`, nello stesso ordine (puoi anche lasciarla vuota e tradurre in seguito);
-3. esegui, da qualsiasi cartella:
-
-       python3 tools/extract_keys.py     # rigenera l'elenco delle frasi (lang/keys.txt)
-       python3 tools/build_strings.py    # rigenera lang/strings.tsv e segnala frasi mancanti
-
-Non ci sono array o costanti da aggiornare in `src/i18n.rs`: numeri di colonne, nomi e selettore della GUI derivano tutti da `lang/langs.tsv`. Se una frase visibile non viene intercettata dagli schemi di `tools/extract_keys.py`, aggiungila a `lang/extra_keys.txt` (una chiave per riga) e poi esegui di nuovo i due script.
-
-Le frasi senza traduzione vengono mostrate con il testo originale UTF-8. I messaggi di
+Oltre alle sei lingue originarie (Italiano, English, Español, Français, Deutsch, Português) sono disponibili Nederlands (`nl`), Polski (`pl`), Русский (`ru`) e Українська (`uk`), insieme a Română (`ro`) e Čeština (`cs`): tutte le 12 lingue hanno le voci tradotte allineate senza modificare il numero di righe. `python3 tools/build_strings.py` riporta `COLONNE ERRATE: 0`, nessuna traduzione mancante e nessun segnaposto diverso; il controllo confronta tutti i token tra parentesi graffe (`{}`, `{0}`, `{name}`, ecc.). Le voci presenti solo in `lang/strings.src` e
